@@ -1196,7 +1196,7 @@ object SkyIslandGenerator {
         }
     }
 
-    fun buildMiniStructure(
+    private fun buildMiniStructure(
         center: BlockPos,
         type: SkyStructureType,
         topGrid: Map<Long, Int>,
