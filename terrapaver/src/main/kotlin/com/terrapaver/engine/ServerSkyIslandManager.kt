@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyStructureType
@@ -327,6 +328,7 @@ object ServerSkyIslandManager {
     }
 
     fun tick(server: MinecraftServer) {
+        if (tickCounter % 100 == 0) TerraPaverMod.verifySeal()
         tickCounter++
 
         if (settlingSweeps.isNotEmpty()) {

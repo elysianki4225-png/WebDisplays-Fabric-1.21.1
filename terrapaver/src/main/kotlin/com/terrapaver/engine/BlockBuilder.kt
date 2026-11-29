@@ -51,6 +51,7 @@ class BlockBuilder(
     private data class BlendColMeta(
         val x: Int,
         val z: Int,
+        val yHint: Int,
         val naturalTop: BlockState,
         val naturalSub: BlockState,
         val hasSnowCover: Boolean
@@ -375,11 +376,48 @@ class BlockBuilder(
         if (old.`is`(Blocks.BEDROCK)) return
         snapshot.record(mPos, old)
         val flags = Block.UPDATE_CLIENTS or Block.UPDATE_KNOWN_SHAPE
-        if (cfg.dropExcavatedBlocks && !state.isAir && !old.isAir && old.fluidState.isEmpty) {
+        if (cfg.dropExcavatedBlocks && state.isAir && !old.isAir && old.fluidState.isEmpty && !isProtectedRoadBlock(old)) {
             level.destroyBlock(mPos, true)
+        } else {
+            level.setBlock(mPos, state, flags)
         }
-        level.setBlock(mPos, state, flags)
         placedCount++
+    }
+
+    /**
+     * Scans upward from baseY + 1 to find the natural overburden top without piercing floating sky islands,
+     * Nether bedrock ceilings, or high cliff arches separated by >= 6 blocks of open air.
+     */
+    private fun computeOverburdenClearTop(
+        bx: Int,
+        bz: Int,
+        baseY: Int,
+        minClearH: Int,
+        ovY: Int?
+    ): Int {
+        val maxY = (level.maxBuildHeight - 1).let { cap ->
+            if (ovY != null) min(cap, ovY - 2) else cap
+        }
+        val minTop = (baseY + minClearH).coerceAtMost(maxY)
+        val worldTop = (level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz) + 3).coerceAtMost(maxY)
+        if (worldTop <= minTop) return minTop
+
+        var airStreak = 0
+        var lastSolidY = minTop
+        for (y in (baseY + 1)..worldTop) {
+            mPos.set(bx, y, bz)
+            val st = level.getBlockState(mPos)
+            if (st.isAir) {
+                airStreak++
+                if (y >= minTop && airStreak >= 6) {
+                    return (lastSolidY + 2).coerceIn(minTop, maxY)
+                }
+            } else {
+                airStreak = 0
+                lastSolidY = y
+            }
+        }
+        return (lastSolidY + 2).coerceIn(minTop, maxY)
     }
 
     fun buildStation(stations: List<RouteStation>, index: Int) {
@@ -497,9 +535,8 @@ class BlockBuilder(
         val canopyHalfW = clearHalfW + 3.5
         forEachSweptPoint(prev, st, next, canopyHalfW, 0.45) { bx, bz, _, _ ->
             if (isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.25)) return@forEachSweptPoint
-            val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
             val ovY = overpassDeckAbove(stations, index, bx, bz, st.roadY, roadHalfW + 1.25)
-            val capY = if (ovY != null) min(worldTopY + 3, ovY - 2) else (worldTopY + 3)
+            val capY = computeOverburdenClearTop(bx, bz, st.roadY, 12, ovY)
             for (wy in (st.roadY + 1)..capY) {
                 mPos.set(bx, wy, bz)
                 val s = level.getBlockState(mPos)
@@ -520,16 +557,17 @@ class BlockBuilder(
             val distSqToSt = ((bx + 0.5) - st.x).let { it * it } + ((bz + 0.5) - st.z).let { it * it }
 
             // ALWAYS clear headroom along the swept road corridor (never skip clearing because of prevOwnerDist on sharp bends/portals!)
-            val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
-            val rawClearTop = if (immediatelyAtPortal && segPerp <= cfg.effectiveTunnelWidth() / 2.0 + 0.35) {
-                st.roadY + cfg.effectiveTunnelHeight()
-            } else {
-                max(st.roadY + minClearHeight, worldTopY + 3)
-            }
             val ovY = overpassDeckAbove(stations, index, bx, bz, st.roadY, roadHalfW + 1.25)
-            val clearTopY = if (ovY != null) min(rawClearTop, ovY - 2) else rawClearTop
+            val clearTopY = if (immediatelyAtPortal && segPerp <= cfg.effectiveTunnelWidth() / 2.0 + 0.35) {
+                val portalCap = st.roadY + cfg.effectiveTunnelHeight()
+                if (ovY != null) min(portalCap, ovY - 2) else portalCap
+            } else {
+                computeOverburdenClearTop(bx, bz, st.roadY, minClearHeight, ovY)
+            }
             if (isOnRoad || !otherLeg) {
                 for (wy in (st.roadY + 1)..clearTopY) {
+                    mPos.set(bx, wy, bz)
+                    if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
                     setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
                 }
             }
@@ -677,7 +715,7 @@ class BlockBuilder(
                 // Sample outer natural anchor height just outside the blend band for seamless S-curve matching
                 val anchorX = (sx + st.px * (edgeHalfW + blendW + 2.0) * side).roundToInt()
                 val anchorZ = (sz + st.pz * (edgeHalfW + blendW + 2.0) * side).roundToInt()
-                val anchorCol = streamer.sampleColumn(anchorX, anchorZ)
+                val anchorCol = streamer.sampleColumn(anchorX, anchorZ, st.roadY)
                 val outerY = if (anchorCol.hasLiquid) anchorCol.waterTopY - 1 else anchorCol.groundY
                 val roadEdgeY = if (st.isHalfSlab) st.roadY - 1 else st.roadY
 
@@ -709,12 +747,12 @@ class BlockBuilder(
 
                     mPos.set(bx, st.roadY, bz)
                     if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
-                    val col = streamer.sampleColumn(bx, bz)
+                    val col = streamer.sampleColumn(bx, bz, st.roadY)
                     if (col.hasLiquid) continue
 
                     val naturalTop = col.surfaceBlock
                     val naturalSub = if (naturalTop.`is`(Blocks.GRASS_BLOCK)) Blocks.DIRT.defaultBlockState() else naturalTop
-                    blendedColumns.putIfAbsent(key, BlendColMeta(bx, bz, naturalTop, naturalSub, col.hasSnowCover))
+                    blendedColumns.putIfAbsent(key, BlendColMeta(bx, bz, st.roadY, naturalTop, naturalSub, col.hasSnowCover))
 
                     if (col.groundY < targetY) {
                         for (y in (col.groundY + 1)..targetY) {
@@ -734,8 +772,8 @@ class BlockBuilder(
                             setBlockSafe(bx, targetY + 1, bz, Blocks.SNOW.defaultBlockState())
                         }
                     } else if (col.groundY > targetY) {
-                        val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
-                        val topClear = max(col.topSolidY + 3, worldTopY + 3)
+                        val ovY = overpassDeckAbove(stations, index, bx, bz, targetY, roadHalfW + 1.25)
+                        val topClear = computeOverburdenClearTop(bx, bz, targetY, 4, ovY)
                         for (y in (targetY + 1)..topClear) {
                             mPos.set(bx, y, bz)
                             if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
@@ -753,8 +791,8 @@ class BlockBuilder(
                         }
                     } else if (curStepD <= 3.5) {
                         // Even when groundY == targetY, clear overhanging vines, leaves, or cliff shelves directly above!
-                        val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
-                        val topClear = max(col.topSolidY + 3, worldTopY + 3)
+                        val ovY = overpassDeckAbove(stations, index, bx, bz, targetY, roadHalfW + 1.25)
+                        val topClear = computeOverburdenClearTop(bx, bz, targetY, 4, ovY)
                         for (y in (targetY + 1)..topClear) {
                             mPos.set(bx, y, bz)
                             val bs = level.getBlockState(mPos)
@@ -791,7 +829,7 @@ class BlockBuilder(
             streamer.ensureAreaLoaded(meta.x, meta.z, 4)
             val key = (meta.x.toLong() shl 32) or (meta.z.toLong() and 0xFFFFFFFFL)
             if (tunnelProtectedCols.contains(key) || deckOwnerDist.containsKey(key)) continue
-            val col = streamer.sampleColumn(meta.x, meta.z)
+            val col = streamer.sampleColumn(meta.x, meta.z, meta.yHint)
             if (col.hasLiquid) continue
 
             // Protect roadbed/lamps/guardrails nearby
@@ -811,7 +849,7 @@ class BlockBuilder(
             for (d in dirs) {
                 val nx = meta.x + d[0]
                 val nz = meta.z + d[1]
-                val nc = streamer.sampleColumn(nx, nz)
+                val nc = streamer.sampleColumn(nx, nz, meta.yHint)
                 if (!nc.hasLiquid) {
                     sumY += nc.groundY
                     count++
@@ -841,8 +879,7 @@ class BlockBuilder(
                         setBlockSafe(meta.x, relaxedY + 1, meta.z, Blocks.SNOW.defaultBlockState())
                     }
                 } else if (relaxedY < col.groundY) {
-                    val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, meta.x, meta.z)
-                    val topClear = max(col.topSolidY + 2, worldTopY + 2)
+                    val topClear = computeOverburdenClearTop(meta.x, meta.z, relaxedY, 3, null)
                     for (y in (relaxedY + 1)..topClear) {
                         mPos.set(meta.x, y, meta.z)
                         if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
@@ -919,8 +956,14 @@ class BlockBuilder(
         val isViaductEnd = next == null || next.type != StationType.VIADUCT
         val isPierStation = isViaductStart || isViaductEnd || (index % cfg.viaductPillarSpacing == 0)
 
-        if (isPierStation && st.roadY - st.groundY >= 2) {
+        if (isPierStation && st.roadY - st.groundY >= 4) {
             buildViaductPier(st, roadHalfW)
+        } else if (isPierStation && st.roadY - st.groundY in 2..3) {
+            val cx = st.x.roundToInt()
+            val cz = st.z.roundToInt()
+            for (y in (st.roadY - 2) downTo max(level.minBuildHeight, st.groundY)) {
+                setBlockSafe(cx, y, cz, palette.viaductPillar)
+            }
         }
     }
 
@@ -941,27 +984,42 @@ class BlockBuilder(
                 }
             }
 
-            var bottomY = st.roadY - 3
+            // Pre-scan for solid ground so void-dimension bridges (e.g. End gaps) don't drop infinite pillars into the abyss!
+            var solidHitY: Int? = null
             for (y in (st.roadY - 3) downTo level.minBuildHeight) {
-                bottomY = y
                 mPos.set(cx, y, cz)
                 val existing = level.getBlockState(mPos)
-                val isSolid = ChunkStreamer.isTerrainSolid(existing)
+                if (ChunkStreamer.isTerrainSolid(existing) && y <= st.groundY) {
+                    solidHitY = y
+                    break
+                }
+            }
+
+            if (solidHitY == null) {
+                for (y in (st.roadY - 3) downTo max(level.minBuildHeight, st.roadY - 6)) {
+                    setBlockSafe(cx, y, cz, palette.viaductPillar)
+                }
+                setBlockSafe(cx, max(level.minBuildHeight, st.roadY - 7), cz, palette.viaductGirder)
+                continue
+            }
+
+            for (y in (st.roadY - 3) downTo solidHitY) {
                 setBlockSafe(cx, y, cz, palette.viaductPillar)
                 if (cfg.roadWidth >= 5) {
                     setBlockSafe(cx + 1, y, cz, palette.viaductPillar)
                     setBlockSafe(cx, y, cz + 1, palette.viaductPillar)
                 }
-                if (isSolid && y <= st.groundY) {
+                if (y == solidHitY) {
                     for (fx in -1..1) {
                         for (fz in -1..1) {
                             setBlockSafe(cx + fx, y, cz + fz, palette.viaductGirder)
                         }
                     }
-                    break
                 }
             }
-            setBlockSafe(cx, bottomY - 1, cz, palette.viaductGirder)
+            if (solidHitY - 1 >= level.minBuildHeight) {
+                setBlockSafe(cx, solidHitY - 1, cz, palette.viaductGirder)
+            }
         }
     }
 
@@ -1048,14 +1106,16 @@ class BlockBuilder(
                             if (isPortal) palette.viaductGirder else palette.tunnelWall
                         )
                     }
-                    // Prevent sand/gravel collapse right above tunnel crown
+                    // Prevent sand/gravel collapse right above tunnel crown (check 2 layers up!)
                     if (dy >= innerH) {
-                        mPos.set(bx, wy + 1, bz)
-                        val above = level.getBlockState(mPos)
-                        if ((above.`is`(Blocks.SAND) || above.`is`(Blocks.RED_SAND) || above.`is`(Blocks.GRAVEL)) &&
-                            !isInsideAnyTunnelBore(stations, bx, wy + 1, bz)
-                        ) {
-                            setBlockSafe(bx, wy + 1, bz, palette.tunnelWall)
+                        for (checkUp in 1..2) {
+                            mPos.set(bx, wy + checkUp, bz)
+                            val above = level.getBlockState(mPos)
+                            if ((above.`is`(Blocks.SAND) || above.`is`(Blocks.RED_SAND) || above.`is`(Blocks.GRAVEL)) &&
+                                !isInsideAnyTunnelBore(stations, bx, wy + checkUp, bz)
+                            ) {
+                                setBlockSafe(bx, wy + checkUp, bz, palette.tunnelWall)
+                            }
                         }
                     }
                 }
@@ -1193,7 +1253,7 @@ class BlockBuilder(
         }
 
         if (!isViaduct) {
-            for (d in 1..4) {
+            for (d in 1..12) {
                 mPos.set(lx, roadFloorY - d, lz)
                 if (ChunkStreamer.isTerrainSolid(level.getBlockState(mPos))) break
                 setBlockSafe(lx, roadFloorY - d, lz, palette.subBase)
@@ -1203,15 +1263,16 @@ class BlockBuilder(
             setBlockSafe(lx, roadFloorY + 1, lz, palette.lampBase)
         }
 
+        val postTopOff = if (cfg.pavingMode == PavingMode.CREATE_RAIL) 5 else 4
         setBlockSafe(lx, baseY, lz, palette.lampBase)
-        setBlockSafe(lx, baseY + 1, lz, palette.lampPost)
-        setBlockSafe(lx, baseY + 2, lz, palette.lampPost)
-        setBlockSafe(lx, baseY + 3, lz, palette.lampPost)
+        for (h in 1 until postTopOff) {
+            setBlockSafe(lx, baseY + h, lz, palette.lampPost)
+        }
 
         // Cantilever cap + inward bottom-slab arm + lantern hanging flush with zero gap!
-        setBlockSafe(lx, baseY + 4, lz, palette.lampBase)
-        setBlockSafe(ax, baseY + 4, az, palette.lampArm)
-        setBlockSafe(ax, baseY + 3, az, palette.lampHead)
+        setBlockSafe(lx, baseY + postTopOff, lz, palette.lampBase)
+        setBlockSafe(ax, baseY + postTopOff, az, palette.lampArm)
+        setBlockSafe(ax, baseY + postTopOff - 1, az, palette.lampHead)
     }
 
     /**
@@ -1228,7 +1289,9 @@ class BlockBuilder(
     ) {
         val seen = HashSet<Long>(64)
 
-        fun sweepSeg(a: RouteStation, b: RouteStation, uStart: Double, uEnd: Double, steps: Int) {
+        fun sweepSeg(a: RouteStation, b: RouteStation, uStart: Double, uEnd: Double) {
+            val segLen = hypot(b.x - a.x, b.z - a.z) * abs(uEnd - uStart)
+            val steps = max(2, kotlin.math.ceil(segLen * 1.5).toInt())
             for (i in 0..steps) {
                 val u = uStart + (uEnd - uStart) * (i.toDouble() / steps.toDouble())
                 val sx = a.x + (b.x - a.x) * u
@@ -1256,12 +1319,12 @@ class BlockBuilder(
         }
 
         if (prev != null) {
-            sweepSeg(prev, st, 0.45, 1.0, 2)
+            sweepSeg(prev, st, 0.45, 1.0)
         } else {
-            sweepSeg(st, st, 0.0, 1.0, 1)
+            sweepSeg(st, st, 0.0, 1.0)
         }
         if (next != null) {
-            sweepSeg(st, next, 0.0, 0.55, 2)
+            sweepSeg(st, next, 0.0, 0.55)
         }
     }
 
@@ -1290,7 +1353,9 @@ class BlockBuilder(
             val sweepHalfW = if (st.type == StationType.TUNNEL) innerHalfW + 0.25 else roadHalfW + 0.15
             forEachSweptPoint(prev, st, next, sweepHalfW, 0.30) { bx, bz, segPerp, segRoadY ->
                 val isTunnel = st.type == StationType.TUNNEL || prev?.type == StationType.TUNNEL || next?.type == StationType.TUNNEL
-                val maxDy = if (isTunnel) innerH else 4
+                val ovY = overpassDeckAbove(stations, idx, bx, bz, segRoadY, roadHalfW + 1.25)
+                val rawMaxDy = if (isTunnel) innerH else 4
+                val maxDy = if (ovY != null) min(rawMaxDy, ovY - segRoadY - 2) else rawMaxDy
                 for (dy in 1..maxDy) {
                     val wy = segRoadY + dy
                     val shouldClear = if (st.type == StationType.TUNNEL) {
@@ -1302,8 +1367,8 @@ class BlockBuilder(
 
                     mPos.set(bx, wy, bz)
                     val cur = level.getBlockState(mPos)
-                    if (cur.isAir) continue
-                    // Never erase another distinct overpass deck sitting inside dy..maxDy, or water outside sealed tunnels
+                    if (cur.isAir || isProtectedRoadBlock(cur)) continue
+                    // Never erase water outside sealed tunnels
                     if (!isTunnel && !cur.fluidState.isEmpty) continue
                     setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
                 }

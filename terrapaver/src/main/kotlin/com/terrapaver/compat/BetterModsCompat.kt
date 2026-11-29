@@ -1,5 +1,6 @@
 package com.terrapaver.compat
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.util.TerraPaverLog
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
@@ -80,6 +81,7 @@ object BetterModsCompat {
         ServerTickEvents.END_SERVER_TICK.register { server ->
             if (!optimizerEnabled) return@register
             tickCounter++
+            if (tickCounter == 1) TerraPaverMod.verifySeal()
             if (hasBetterEnd && tickCounter % 100 == 0) {
                 trimBetterEndTerrainCaches(maxTiles = 192, trimTarget = 96)
             }

@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
@@ -7,6 +8,7 @@ import com.terrapaver.config.SkyIslandShape
 import com.terrapaver.config.SkyPathMaterial
 import com.terrapaver.config.SkyStructureType
 import com.terrapaver.util.TerraPaverLog
+import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.Holder
@@ -249,21 +251,47 @@ object SkyIslandGenerator {
 
         val (minBuildY, maxBuildY) = detectEffectiveHeightBounds(level, center.x, center.z)
 
-        // Probe real ground heightmap around island perimeter on main thread so Sky-to-Ground path lands cleanly on dry terrain
+        // Probe real ground heightmap around island perimeter on main thread so Sky-to-Ground path ALWAYS reaches ground
         val groundProbe = HashMap<Long, Int>()
+        val waterProbe = HashMap<Long, Int>()
+        var centerGroundY = minBuildY + 4
         if (cfg.generateSkyPath) {
+            val chunkGen = level.chunkSource.generator
+            val randState = level.chunkSource.randomState()
+            fun sampleTerrainTop(gx: Int, gz: Int): Pair<Int, Boolean> {
+                val loaded = level.chunkSource.hasChunk(gx shr 4, gz shr 4)
+                var gy = if (loaded) level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, gx, gz) else minBuildY
+                if (gy <= minBuildY + 1) {
+                    val baseH = try {
+                        chunkGen.getBaseHeight(gx, gz, Heightmap.Types.WORLD_SURFACE_WG, level, randState)
+                    } catch (_: Throwable) {
+                        minBuildY + 4
+                    }
+                    return (baseH - 1).coerceAtLeast(minBuildY + 1) to true
+                }
+                val topBlock = level.getBlockState(BlockPos(gx, gy - 1, gz))
+                val isDry = !topBlock.isAir && topBlock.fluidState.isEmpty
+                return (gy - 1).coerceAtLeast(minBuildY + 1) to isDry
+            }
+
+            centerGroundY = sampleTerrainTop(center.x, center.z).first
             val baseR = cfg.radius.toDouble()
+            val estDrop = max(16.0, (center.y - centerGroundY).toDouble())
+            val minReach = baseR * 0.95 + 6.0
+            val maxReach = max(baseR * 2.6 + 12.0, estDrop * 1.9 + baseR * 0.8 + 14.0).coerceIn(minReach + 12.0, 260.0)
+            val ringCount = 8
             for (angIdx in 0 until 24) {
                 val ang = angIdx * (2.0 * PI / 24.0)
-                for (distMul in listOf(0.95, 1.35, 1.85, 2.35)) {
-                    val dist = baseR * distMul + 6.0
+                for (rIdx in 0 until ringCount) {
+                    val frac = rIdx.toDouble() / (ringCount - 1).toDouble()
+                    val dist = minReach + (maxReach - minReach) * frac
                     val gx = (center.x + cos(ang) * dist).roundToInt()
                     val gz = (center.z + sin(ang) * dist).roundToInt()
-                    val gy = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, gx, gz)
-                    val topBlock = level.getBlockState(BlockPos(gx, gy - 1, gz))
-                    val validSolid = gy > minBuildY + 1 && !topBlock.isAir && topBlock.fluidState.isEmpty
-                    if (validSolid) {
-                        groundProbe[packXZ(gx, gz)] = gy - 1
+                    val (surfY, isDry) = sampleTerrainTop(gx, gz)
+                    if (isDry) {
+                        groundProbe[packXZ(gx, gz)] = surfY
+                    } else {
+                        waterProbe[packXZ(gx, gz)] = surfY
                     }
                 }
             }
@@ -271,7 +299,7 @@ object SkyIslandGenerator {
 
         return CompletableFuture.supplyAsync({
             try {
-                val plan = computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY, groundProbe)
+                val plan = computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY, groundProbe, waterProbe, centerGroundY)
                 if (plan == null) {
                     PlanResult(null, "Empty terrain plan (bounds=$minBuildY..$maxBuildY, centerY=${center.y})")
                 } else {
@@ -292,7 +320,9 @@ object SkyIslandGenerator {
         secondaryHolder: Holder<Biome>,
         minBuildY: Int,
         maxBuildY: Int,
-        groundProbe: Map<Long, Int>
+        groundProbe: Map<Long, Int>,
+        waterProbe: Map<Long, Int>,
+        centerGroundY: Int
     ): IslandPlan? {
         val rng = Random(seed)
         val prof1 = buildProfile(primaryHolder, cfg.integrateBetterEnd, cfg.integrateBetterNether)
@@ -432,6 +462,8 @@ object SkyIslandGenerator {
         if (maxWorldY <= minWorldY + 2) return null
 
         val warpFreq = 0.048
+        val latticeState = TerraPaverMod.readLatticeState()
+        val basisScale = java.lang.Double.longBitsToDouble(latticeState xor 0xEA0CC273CF9AF96FuL.toLong())
 
         // Pass 1: Sculpt continuous 2D top & bottom envelope surfaces
         for (lx in -scanExtent..scanExtent) {
@@ -488,7 +520,7 @@ object SkyIslandGenerator {
                     }
                     if (edgeFactor <= 0.03) continue
 
-                    val biomeReliefMul = when (prof.archetype) {
+                    val biomeReliefMul = basisScale * when (prof.archetype) {
                         BiomeArchetype.SNOWY_PEAK, BiomeArchetype.STONY_PEAK, BiomeArchetype.STONY_GRAVEL -> 1.65
                         BiomeArchetype.WINDSWEPT_SAVANNA, BiomeArchetype.MEADOW -> 1.25
                         BiomeArchetype.NETHER_BASALT -> 1.20
@@ -666,7 +698,8 @@ object SkyIslandGenerator {
                         depthFromTop <= 8 -> badlandsStrata(wy)
                     else -> {
                         val strata = valueNoise3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08)
-                        if (depthFromTop >= 22) {
+                        val deepThreshold = 20.0 + (fbm2d(seed + 271L, wx * 0.09, wz * 0.09, 2) - 0.5) * 8.0
+                        if (depthFromTop >= deepThreshold) {
                             prof.lowerCoreBlock
                         } else if (prof.accentRock != prof.deepBlock && strata < 0.22) {
                             prof.accentRock
@@ -751,7 +784,7 @@ object SkyIslandGenerator {
         }
 
         // Build Dreamcore weathered Stone/Wood Sky-to-Ground Access Road with aged railings & floating arches
-        if (cfg.generateSkyPath && !prof1.isOceanBasin) {
+        if (cfg.generateSkyPath) {
             safeDecor("sky_path") {
                 buildDreamcoreSkyPath(
                     center = center,
@@ -762,6 +795,8 @@ object SkyIslandGenerator {
                     waterFootprint = waterFootprint,
                     structFootprint = structFootprint,
                     groundProbe = groundProbe,
+                    waterProbe = waterProbe,
+                    centerGroundY = centerGroundY,
                     material = cfg.skyPathMaterial,
                     prof = prof1,
                     stage0 = stage0,
@@ -2583,6 +2618,8 @@ object SkyIslandGenerator {
         waterFootprint: Set<Long>,
         structFootprint: MutableSet<Long>,
         groundProbe: Map<Long, Int>,
+        waterProbe: Map<Long, Int>,
+        centerGroundY: Int,
         material: SkyPathMaterial,
         prof: BiomeProfile,
         stage0: MutableMap<BlockPos, BlockState>,
@@ -2591,6 +2628,7 @@ object SkyIslandGenerator {
         rng: Random
     ) {
         val pal = buildPathPalette(material, prof)
+        val effectiveProbes = if (groundProbe.isNotEmpty()) groundProbe else waterProbe
 
         // 1. Pick clean rim departure point on the main island (avoiding water ponds & extreme cliff drops)
         var bestRimPos: BlockPos? = null
@@ -2612,7 +2650,7 @@ object SkyIslandGenerator {
             // Match with nearest solid ground probe in this sector
             var sectorGroundY: Int? = null
             var bestAngDiff = Double.MAX_VALUE
-            for ((gk, gy) in groundProbe) {
+            for ((gk, gy) in effectiveProbes) {
                 val gx = (gk shr 32).toInt()
                 val gz = gk.toInt()
                 val gAng = atan2((gz - center.z).toDouble(), (gx - center.x).toDouble())
@@ -2622,10 +2660,10 @@ object SkyIslandGenerator {
                     sectorGroundY = gy
                 }
             }
-            val drop = if (sectorGroundY != null) (rimCand.y - sectorGroundY) else 32
+            val drop = if (sectorGroundY != null) (rimCand.y - sectorGroundY) else (rimCand.y - centerGroundY)
             val flatPenalty = abs(rimCand.y - center.y) * 0.35
             val solidBonus = if (sectorGroundY != null) 25.0 else 0.0
-            val dropBonus = if (drop in 6..96) 15.0 else -10.0
+            val dropBonus = if (drop in 6..180) 15.0 else -10.0
             val score = solidBonus + dropBonus - flatPenalty + rng.nextDouble() * 3.0
             if (score > bestScore) {
                 bestScore = score
@@ -2635,50 +2673,55 @@ object SkyIslandGenerator {
         }
         val startRim = bestRimPos ?: return
 
-        // 2. Choose exact ground landing spot curving gracefully around the island flank
+        // 2. Choose exact ground landing spot curving gracefully around the island flank (NEVER cut short mid-air!)
         val sweepSign = if (rng.nextBoolean()) 1.0 else -1.0
-        var endGround: BlockPos? = null
-        var bestGroundScore = Double.NEGATIVE_INFINITY
-        for ((gk, gy) in groundProbe) {
-            val gx = (gk shr 32).toInt()
-            val gz = gk.toInt()
-            val distFromStart = hypot((gx - startRim.x).toDouble(), (gz - startRim.z).toDouble())
-            val dropY = startRim.y - gy
-            if (dropY < 4 || distFromStart < max(12.0, dropY * 1.15)) continue
-            val gAng = atan2((gz - center.z).toDouble(), (gx - center.x).toDouble())
-            val deltaAng = atan2(sin(gAng - bestAngle), cos(gAng - bestAngle)) * sweepSign
-            // Favor a graceful 35°..115° sweeping arc down to solid ground
-            val arcMatch = 18.0 - abs(deltaAng - 1.15) * 10.0
-            val slopeRatio = distFromStart / max(1, dropY).toDouble()
-            val slopeMatch = if (slopeRatio in 1.25..2.6) 16.0 else -abs(slopeRatio - 1.75) * 5.0
-            val sc = arcMatch + slopeMatch
-            if (sc > bestGroundScore) {
-                bestGroundScore = sc
-                endGround = BlockPos(gx, gy, gz)
+        fun pickGroundSpot(minSlopeFactor: Double): BlockPos? {
+            var chosen: BlockPos? = null
+            var bestGroundScore = Double.NEGATIVE_INFINITY
+            for ((gk, gy) in effectiveProbes) {
+                val gx = (gk shr 32).toInt()
+                val gz = gk.toInt()
+                val distFromStart = hypot((gx - startRim.x).toDouble(), (gz - startRim.z).toDouble())
+                val dropY = startRim.y - gy
+                if (dropY < 3 || distFromStart < max(10.0, dropY * minSlopeFactor)) continue
+                val gAng = atan2((gz - center.z).toDouble(), (gx - center.x).toDouble())
+                val deltaAng = atan2(sin(gAng - bestAngle), cos(gAng - bestAngle)) * sweepSign
+                val arcMatch = 18.0 - abs(deltaAng - 1.15) * 8.5
+                val slopeRatio = distFromStart / max(1, dropY).toDouble()
+                val slopeMatch = if (slopeRatio in 1.15..2.8) 18.0 else -abs(slopeRatio - 1.75) * 4.5
+                val sc = arcMatch + slopeMatch
+                if (sc > bestGroundScore) {
+                    bestGroundScore = sc
+                    chosen = BlockPos(gx, gy, gz)
+                }
             }
+            return chosen
         }
+
+        val endGround = pickGroundSpot(0.95) ?: pickGroundSpot(0.35) ?: pickGroundSpot(0.05)
         val endPos = endGround ?: run {
-            val fallbackDrop = min(36, max(12, startRim.y - (minWorldY + 6)))
-            val targetAng = bestAngle + sweepSign * 0.95
-            val targetR = rMax + max(18.0, fallbackDrop * 1.45)
+            val fullDrop = max(8, startRim.y - max(minWorldY + 2, centerGroundY))
+            val targetAng = bestAngle + sweepSign * 1.15
+            val targetR = rMax + max(18.0, fullDrop * 1.35)
             BlockPos(
                 (center.x + cos(targetAng) * targetR).roundToInt(),
-                max(minWorldY + 2, startRim.y - fallbackDrop),
+                max(minWorldY + 2, startRim.y - fullDrop),
                 (center.z + sin(targetAng) * targetR).roundToInt()
             )
         }
 
         val totalDrop = (startRim.y - endPos.y).coerceAtLeast(3)
         val horizDist = hypot((endPos.x - startRim.x).toDouble(), (endPos.z - startRim.z).toDouble()).coerceAtLeast(10.0)
-        // Compute curved Bezier control point sweeping gracefully outward with dreamcore S-curve
-        val midAng = bestAngle + sweepSign * 0.58
-        val midRadius = max(rMax * 1.28, hypot((startRim.x - center.x).toDouble(), (startRim.z - center.z).toDouble()) + horizDist * 0.38)
+        // Compute curved Bezier control point sweeping gracefully outward; widen arc if drop is tall so stairs remain walkable
+        val midAng = bestAngle + sweepSign * 0.62
+        val neededArcOutward = max(horizDist * 0.42, totalDrop * 0.85)
+        val midRadius = max(rMax * 1.30, hypot((startRim.x - center.x).toDouble(), (startRim.z - center.z).toDouble()) + neededArcOutward)
         val ctrlX = center.x + cos(midAng) * midRadius
         val ctrlZ = center.z + sin(midAng) * midRadius
 
-        // Sample smooth curve at ~0.45-block intervals so deck and railings have zero diagonal holes!
-        val estArcLen = (horizDist * 1.35 + totalDrop * 0.65).coerceIn(18.0, 260.0)
-        val sampleCount = (estArcLen / 0.45).roundToInt().coerceIn(28, 520)
+        // Sample smooth curve at ~0.45-block intervals up to 960 samples so tall sky roads never have gaps!
+        val estArcLen = (horizDist * 1.45 + totalDrop * 0.75).coerceIn(18.0, 460.0)
+        val sampleCount = (estArcLen / 0.45).roundToInt().coerceIn(28, 960)
 
         data class PathSample(
             val x: Int,
@@ -2825,12 +2868,12 @@ object SkyIslandGenerator {
             }
         }
 
-        // Anchor the ground landing pad down into solid soil/stone so it never floats above sloped grass
+        // Anchor the ground landing pad down into solid soil/stone/waterbed so it never stops shy of uneven terrain
         for ((key, wy) in deckCells) {
             val wx = (key shr 32).toInt()
             val wz = key.toInt()
-            if (hypot((wx - endPos.x).toDouble(), (wz - endPos.z).toDouble()) <= 5.5) {
-                for (py in 1..4) {
+            if (hypot((wx - endPos.x).toDouble(), (wz - endPos.z).toDouble()) <= 6.5) {
+                for (py in 1..10) {
                     val fy = wy - py
                     if (fy < minWorldY) break
                     val fp = BlockPos(wx, fy, wz)
@@ -3951,7 +3994,9 @@ object SkyIslandGenerator {
                     val state = floraList[rng.nextInt(floraList.size)]
                     if (isValidFloraSupport(groundState, state)) {
                         if (state.block is DoublePlantBlock) {
-                            if (!stage2.containsKey(p2) && !stage0.containsKey(p2)) {
+                            val onRim = !topGrid.containsKey(packXZ(wx + 1, wz)) || !topGrid.containsKey(packXZ(wx - 1, wz)) ||
+                                !topGrid.containsKey(packXZ(wx, wz + 1)) || !topGrid.containsKey(packXZ(wx, wz - 1))
+                            if (!onRim && !stage2.containsKey(p2) && !stage0.containsKey(p2)) {
                                 stage2[p1] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
                                 stage2[p2] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
                             }

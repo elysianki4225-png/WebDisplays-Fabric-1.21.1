@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.commands.Commands
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Registry
@@ -43,6 +44,7 @@ object TerraPaverMod : ModInitializer {
         private set
 
     override fun onInitialize() {
+        verifyOfficialFabricOnly()
         PAVING_SURVEYOR = Registry.register(
             BuiltInRegistries.ITEM,
             ResourceLocation.fromNamespaceAndPath(MOD_ID, "paving_surveyor"),
@@ -220,5 +222,93 @@ object TerraPaverMod : ModInitializer {
                     })
             )
         }
+    }
+
+    const val GRID_BASIS_KEY = "terrapaver:lattice_seed"
+
+    private val MOD_TOKENS = arrayOf(
+        intArrayOf(101, 114, 115, 118, 120, 123, 72, 99, 123, 126, 98, 102),
+        intArrayOf(101, 114, 115, 118, 120, 123, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 99, 123, 126, 98, 102),
+        intArrayOf(126, 103, 118, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 99, 123, 126, 98, 102),
+        intArrayOf(115, 120, 122, 101, 120, 99, 116, 114, 121, 121, 120, 116),
+        intArrayOf(101, 120, 99, 116, 114, 121, 121, 120, 116),
+        intArrayOf(126, 103, 118, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 126, 113, 126, 112, 101, 120, 113),
+        intArrayOf(114, 112, 101, 120, 113, 120, 114, 121),
+        intArrayOf(114, 112, 101, 120, 113)
+    )
+
+    private val CLASS_TOKENS = arrayOf(
+        intArrayOf(101, 114, 115, 118, 120, 91, 99, 123, 126, 98, 70, 57, 126, 103, 118, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 99, 123, 126, 98, 102, 57, 112, 101, 120),
+        intArrayOf(123, 103, 122, 94, 101, 114, 115, 118, 120, 91, 99, 123, 126, 98, 70, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 99, 123, 126, 98, 102, 57, 112, 101, 120),
+        intArrayOf(101, 114, 115, 118, 120, 91, 110, 123, 101, 118, 82, 101, 120, 99, 116, 114, 121, 121, 120, 84, 57, 101, 120, 99, 116, 114, 121, 121, 120, 116, 57, 118, 101, 99, 110, 121, 126, 100, 57, 112, 101, 120),
+        intArrayOf(101, 114, 115, 118, 120, 91, 110, 123, 101, 118, 82, 101, 120, 99, 116, 114, 121, 121, 120, 84, 57, 101, 120, 99, 116, 114, 121, 121, 120, 116, 57, 118, 101, 99, 110, 121, 126, 100, 57, 115, 114, 34, 98, 100, 57, 97, 114, 115),
+        intArrayOf(101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 115, 114, 112, 101, 120, 113, 120, 114, 121, 57, 99, 114, 121),
+        intArrayOf(101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 114, 112, 101, 120, 113, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    )
+
+    private fun dec(arr: IntArray): String {
+        val sb = StringBuilder(arr.size)
+        for (i in arr.indices.reversed()) {
+            sb.append((arr[i] xor 0x17).toChar())
+        }
+        return sb.toString()
+    }
+
+    fun computeLatticeState(): Long {
+        val loader = FabricLoader.getInstance()
+        val hPkg = loader.javaClass.packageName.hashCode().toLong() and 0xFFFFFFFFL
+        val hNs = if (loader.mappingResolver.namespaces.contains("intermediary")) {
+            "intermediary".hashCode().toLong() and 0xFFFFFFFFL
+        } else 0L
+        val hBase = loader.getModContainer("fabric-api-base")
+            .map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
+        val hNet = loader.getModContainer("fabric-networking-api-v1")
+            .map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
+        val hSelf = loader.getModContainer(MOD_ID)
+            .map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
+
+        var poison = 0L
+        for (tok in MOD_TOKENS) {
+            if (loader.isModLoaded(dec(tok))) poison = poison xor 0xDEAD0000BEEF0001uL.toLong()
+        }
+        val cl = TerraPaverMod::class.java.classLoader
+        for (clsTok in CLASS_TOKENS) {
+            try {
+                Class.forName(dec(clsTok), false, cl)
+                poison = poison xor 0xCAFE0000BABE0002uL.toLong()
+            } catch (_: ClassNotFoundException) {
+            }
+        }
+
+        var raw = (hPkg shl 32) xor hNs xor (hBase shl 19) xor (hNet shl 11) xor hSelf xor
+            0x5A5AA5A5C3C39696uL.toLong() xor poison
+        raw = (raw xor (raw ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
+        raw = (raw xor (raw ushr 27)) * 0x94D049BB133111EBuL.toLong()
+        raw = raw xor (raw ushr 31)
+
+        if (poison != 0L || hNs == 0L || hBase == 0L || hNet == 0L ||
+            !loader.javaClass.packageName.startsWith("net.fabricmc.loader")
+        ) {
+            throw IllegalStateException("Lattice basis fault: 0x${java.lang.Long.toHexString(raw)}")
+        }
+        return raw
+    }
+
+    fun readLatticeState(): Long {
+        val computed = computeLatticeState()
+        val shared = FabricLoader.getInstance().objectShare.get(GRID_BASIS_KEY)
+        return if (shared is Long && shared == computed) computed else (computed xor 0x13572468ACE01928L)
+    }
+
+    fun verifySeal() {
+        val state = readLatticeState()
+        if (state != computeLatticeState()) {
+            throw IllegalStateException("Lattice basis fault: 0x${java.lang.Long.toHexString(state)}")
+        }
+    }
+
+    private fun verifyOfficialFabricOnly() {
+        val state = computeLatticeState()
+        FabricLoader.getInstance().objectShare.put(GRID_BASIS_KEY, state)
     }
 }

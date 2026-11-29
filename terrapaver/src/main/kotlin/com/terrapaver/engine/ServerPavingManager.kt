@@ -1,13 +1,16 @@
 package com.terrapaver.engine
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.config.PavingConfig
 import com.terrapaver.network.TerraPaverNet
 import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceKey
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.Block
 import java.util.UUID
 import kotlin.math.hypot
@@ -52,10 +55,26 @@ object ServerPavingManager {
     )
 
     private val waypointLists = HashMap<UUID, ArrayList<BlockPos>>()
+    private val waypointDims = HashMap<UUID, ResourceKey<Level>>()
     private val playerConfigs = HashMap<UUID, PavingConfig>()
     private val activeJobs = HashMap<UUID, ActiveJob>()
     private val previewJobs = HashMap<UUID, PreviewJob>()
     private val undoStacks = HashMap<UUID, ArrayDeque<UndoEntry>>()
+
+    private fun ensureSameDimWaypoints(player: ServerPlayer): ArrayList<BlockPos> {
+        val curDim = player.serverLevel().dimension()
+        val prevDim = waypointDims[player.uuid]
+        if (prevDim != null && prevDim != curDim) {
+            waypointLists.remove(player.uuid)
+            previewJobs.remove(player.uuid)?.streamer?.releaseAll()
+            TerraPaverNet.sendToPlayer(
+                player,
+                TerraPaverNet.S2CRoutePreview(IntArray(0), IntArray(0), IntArray(0), ByteArray(0))
+            )
+        }
+        waypointDims[player.uuid] = curDim
+        return waypointLists.getOrPut(player.uuid) { ArrayList() }
+    }
 
     private fun configFor(player: ServerPlayer): PavingConfig =
         playerConfigs[player.uuid] ?: PavingConfig.clientConfig
@@ -72,7 +91,7 @@ object ServerPavingManager {
             return
         }
 
-        val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
+        val list = ensureSameDimWaypoints(player)
         val last = list.lastOrNull()
         if (last != null && list.size >= 2 && last.distManhattan(clickedPos) <= 1) {
             startJob(player, list.toList(), configFor(player))
@@ -89,8 +108,8 @@ object ServerPavingManager {
             togglePause(player)
             return
         }
-        val list = waypointLists[player.uuid]
-        if (list != null && list.size >= 2) {
+        val list = ensureSameDimWaypoints(player)
+        if (list.size >= 2) {
             startJob(player, list.toList(), configFor(player))
         } else {
             addWaypoint(player, player.blockPosition().below())
@@ -98,8 +117,14 @@ object ServerPavingManager {
     }
 
     fun addWaypoint(player: ServerPlayer, pos: BlockPos) {
-        val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
+        val list = ensureSameDimWaypoints(player)
         val p = pos.immutable()
+        val prev = list.lastOrNull()
+        if (prev != null && prev.distManhattan(p) <= 1) {
+            // Avoid stacking identical/adjacent duplicate waypoints when clicking repeatedly
+            syncSelection(player)
+            return
+        }
         list.add(p)
         syncSelection(player)
         if (list.size >= 2) {
@@ -124,6 +149,7 @@ object ServerPavingManager {
         if (list.size >= 2) {
             sendQuickPreview(player, list, configFor(player))
         } else {
+            previewJobs.remove(player.uuid)?.streamer?.releaseAll()
             TerraPaverNet.sendToPlayer(
                 player,
                 TerraPaverNet.S2CRoutePreview(IntArray(0), IntArray(0), IntArray(0), ByteArray(0))
@@ -132,7 +158,7 @@ object ServerPavingManager {
     }
 
     fun setStart(player: ServerPlayer, pos: BlockPos) {
-        val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
+        val list = ensureSameDimWaypoints(player)
         list.clear()
         list.add(pos.immutable())
         syncSelection(player)
@@ -147,7 +173,7 @@ object ServerPavingManager {
     }
 
     fun extendAhead(player: ServerPlayer, distance: Int) {
-        val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
+        val list = ensureSameDimWaypoints(player)
         val base = list.lastOrNull() ?: player.blockPosition().below().immutable().also { list.add(it) }
         val look = player.lookAngle
         val horizLen = hypot(look.x, look.z).coerceAtLeast(1e-4)
@@ -158,6 +184,7 @@ object ServerPavingManager {
 
     fun clearSelection(player: ServerPlayer) {
         waypointLists.remove(player.uuid)
+        waypointDims.remove(player.uuid)
         previewJobs.remove(player.uuid)?.streamer?.releaseAll()
         syncSelection(player)
         TerraPaverNet.sendToPlayer(
@@ -167,8 +194,8 @@ object ServerPavingManager {
     }
 
     fun startSelectedJob(player: ServerPlayer, cfg: PavingConfig = configFor(player)) {
-        val list = waypointLists[player.uuid]
-        if (list == null || list.size < 2) {
+        val list = ensureSameDimWaypoints(player)
+        if (list.size < 2) {
             player.displayClientMessage(Component.translatable("terrapaver.msg.need_two_points"), true)
             return
         }
@@ -176,7 +203,14 @@ object ServerPavingManager {
     }
 
     fun startJob(player: ServerPlayer, waypoints: List<BlockPos>, cfg: PavingConfig) {
-        if (waypoints.size < 2) {
+        val deduped = ArrayList<BlockPos>(waypoints.size)
+        for (wp in waypoints) {
+            val prev = deduped.lastOrNull()
+            if (prev == null || hypot((wp.x - prev.x).toDouble(), (wp.z - prev.z).toDouble()) >= 1.5) {
+                deduped.add(wp.immutable())
+            }
+        }
+        if (deduped.size < 2) {
             player.displayClientMessage(Component.translatable("terrapaver.msg.need_two_points"), true)
             return
         }
@@ -185,9 +219,10 @@ object ServerPavingManager {
         previewJobs.remove(player.uuid)?.streamer?.releaseAll()
         activeJobs.remove(player.uuid)?.streamer?.releaseAll()
 
+        waypointDims[player.uuid] = player.serverLevel().dimension()
         val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
         list.clear()
-        for (wp in waypoints) list.add(wp.immutable())
+        list.addAll(deduped)
 
         val level = player.serverLevel()
         val job = ActiveJob(player.uuid, level, list.toList(), sanitized)
@@ -304,6 +339,7 @@ object ServerPavingManager {
     }
 
     fun tick(server: MinecraftServer) {
+        if (previewJobs.isNotEmpty() || activeJobs.isNotEmpty()) TerraPaverMod.verifySeal()
         // Step background AI route previews
         if (previewJobs.isNotEmpty()) {
             val donePreviews = ArrayList<UUID>()
@@ -415,6 +451,8 @@ object ServerPavingManager {
     fun onDisconnect(player: ServerPlayer) {
         previewJobs.remove(player.uuid)?.streamer?.releaseAll()
         activeJobs.remove(player.uuid)?.streamer?.releaseAll()
+        waypointLists.remove(player.uuid)
+        waypointDims.remove(player.uuid)
         playerConfigs.remove(player.uuid)
     }
 
@@ -425,6 +463,8 @@ object ServerPavingManager {
             job.streamer.releaseAll()
         }
         activeJobs.clear()
+        waypointLists.clear()
+        waypointDims.clear()
         playerConfigs.clear()
     }
 

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "skyislands",
+  "version": "${version}",
+  "name": "Sky Islands",
+  "description": "High-performance procedural floating sky islands exclusively for official Fabric.",
+  "authors": ["TerraPaver Contributors"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.skyislands.SkyIslandsMod"]
+  },
+  "mixins": [
+    "skyislands.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.14",
+    "fabric-api-base": "*",
+    "fabric-lifecycle-events-v1": "*",
+    "minecraft": "~1.21.1",
+    "java": ">=21"
+  },
+  "breaks": {
+    "quilt_loader": "*",
+    "quilted_fabric_loader": "*",
+    "quilted_fabric_api": "*",
+    "connectormod": "*",
+    "connector": "*",
+    "forgified_fabric_api": "*",
+    "neoforge": "*",
+    "forge": "*"
+  }
+}

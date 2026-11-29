@@ -171,13 +171,18 @@ class IncrementalRoutePlanner(
 
     private fun stepGridSampling(budgetOps: Int) {
         val ops = max(32, budgetOps)
+        val dx = (legEnd.x - legStart.x).toDouble()
+        val dz = (legEnd.z - legStart.z).toDouble()
+        val lenSq = (dx * dx + dz * dz).coerceAtLeast(1.0)
         var done = 0
         while (gridSampleCursor < totalGridCells && done < ops) {
             val iz = gridSampleCursor / gridW
             val ix = gridSampleCursor % gridW
             val wx = (minGx + ix) * gridStep + gridStep / 2
             val wz = (minGz + iz) * gridStep + gridStep / 2
-            val sample = streamer.sampleColumn(wx, wz)
+            val projT = (((wx - legStart.x) * dx + (wz - legStart.z) * dz) / lenSq).coerceIn(0.0, 1.0)
+            val hintY = (legStart.y + (legEnd.y - legStart.y) * projT).roundToInt()
+            val sample = streamer.sampleColumn(wx, wz, hintY)
             gridGround[gridSampleCursor] = sample.groundY
             gridWater[gridSampleCursor] = sample.hasLiquid
             gridWaterTop[gridSampleCursor] = sample.waterTopY
@@ -348,19 +353,21 @@ class IncrementalRoutePlanner(
             val prevDir = if (prevState >= 0) prevState % 8 else -1
 
             for (nd in 0 until 8) {
-                // Disallow sharp reversals (>= 135 deg) AND tight 2-cell hairpins so tunnels/curves never pinch closed!
-                val dAng = abs(nd - cDir).let { min(it, 8 - it) }
-                if (dAng >= 3) continue
-                if (prevDir >= 0) {
-                    val dAng2 = abs(nd - prevDir).let { min(it, 8 - it) }
-                    if (dAng2 >= 3 && dAng >= 1) continue
-                }
-
                 val nx = cx + dirs[nd][0]
                 val nz = cz + dirs[nd][1]
                 if (nx !in 0 until gridW || nz !in 0 until gridH) continue
 
                 val nCell = nz * gridW + nx
+                // Disallow sharp reversals (>= 135 deg) AND tight 2-cell hairpins so tunnels/curves never pinch closed!
+                // Allow direct arrival into endCell from nearby cells so short/angled legs never fall back to a raw straight line.
+                val dAng = abs(nd - cDir).let { min(it, 8 - it) }
+                val directEndHit = nCell == endCell
+                if (!directEndHit && dAng >= 3) continue
+                if (!directEndHit && prevDir >= 0) {
+                    val dAng2 = abs(nd - prevDir).let { min(it, 8 - it) }
+                    if (dAng2 >= 3 && dAng >= 1) continue
+                }
+
                 val ns = nCell * 8 + nd
                 if (closed[ns]) continue
 
@@ -533,16 +540,30 @@ class IncrementalRoutePlanner(
             return gridGround[gz * gridW + gx]
         }
 
+        fun sampleGridWater(wx: Double, wz: Double): Boolean {
+            val gx = (Math.floorDiv(wx.roundToInt(), gridStep) - minGx).coerceIn(0, gridW - 1)
+            val gz = (Math.floorDiv(wz.roundToInt(), gridStep) - minGz).coerceIn(0, gridH - 1)
+            return gridWater[gz * gridW + gx]
+        }
+
         val midX = legStart.x + dx * 0.5
         val midZ = legStart.z + dz * 0.5
         val probeOff = min(80.0, max(24.0, dist * 0.35))
         val leftH = sampleGridHeight(midX + px * probeOff, midZ + pz * probeOff)
         val rightH = sampleGridHeight(midX - px * probeOff, midZ - pz * probeOff)
+        val leftWater = sampleGridWater(midX + px * probeOff, midZ + pz * probeOff)
+        val rightWater = sampleGridWater(midX - px * probeOff, midZ - pz * probeOff)
+        // If both flanks are submerged in ocean/lava, let 3D A* handle the crossing instead of swinging a switchback into water
+        if (leftWater && rightWater) return null
         val centerH = sampleGridHeight(midX, midZ)
-        val favoredSide = if (leftH <= rightH) 1.0 else -1.0
+        val favoredSide = when {
+            leftWater != rightWater -> if (leftWater) -1.0 else 1.0
+            leftH <= rightH -> 1.0
+            else -> -1.0
+        }
 
         val requiredLen = max(dist * 1.15, dyAbs / maxSlope)
-        val minLegGap = max(20.0, cfg.roadWidth * 2.6 + 9.0)
+        val minLegGap = max(22.0, cfg.roadWidth * 2.8 + 10.0)
 
         // Case A: Terrain has a broad flanking valley around a central ridge and grade fits a single wide arc
         if (min(leftH, rightH) + 8 < centerH && requiredLen <= hypot(dist, probeOff * 1.75)) {
@@ -557,7 +578,7 @@ class IncrementalRoutePlanner(
         }
 
         // Case B: Very steep cliff / short horizontal distance -> wide horseshoe / sweeping multi-bend switchback
-        if (dist < minLegGap * 1.8) {
+        if (dist < minLegGap * 1.9) {
             val amp = max(minLegGap * 1.15, min(92.0, requiredLen * 0.42))
             val ctrl = listOf(
                 Point2D(legStart.x + 0.5, legStart.z + 0.5),
@@ -570,7 +591,7 @@ class IncrementalRoutePlanner(
         }
 
         // Case C: Multi-bend S-curve switchback with guaranteed minLegGap spacing between bends!
-        val maxBends = max(1, min(3, (dist / minLegGap).toInt()))
+        val maxBends = max(1, min(3, (dist / minLegGap).toInt() - 1))
         var chosenBends = 1
         var chosenAmp = minLegGap
         for (bends in 1..maxBends) {
@@ -590,7 +611,11 @@ class IncrementalRoutePlanner(
         for (b in 1..chosenBends) {
             val t = b.toDouble() / (chosenBends + 1).toDouble()
             val sign = if (b % 2 == 1) favoredSide else -favoredSide
-            ctrl.add(Point2D(legStart.x + dx * t + px * chosenAmp * sign, legStart.z + dz * t + pz * chosenAmp * sign))
+            val sx = legStart.x + dx * t + px * chosenAmp * sign
+            val sz = legStart.z + dz * t + pz * chosenAmp * sign
+            // If an alternating bend lands in deep water/lava, fold to dry side or abort to A*
+            val finalSign = if (sampleGridWater(sx, sz) && !sampleGridWater(legStart.x + dx * t - px * chosenAmp * sign, legStart.z + dz * t - pz * chosenAmp * sign)) -sign else sign
+            ctrl.add(Point2D(legStart.x + dx * t + px * chosenAmp * finalSign, legStart.z + dz * t + pz * chosenAmp * finalSign))
         }
         ctrl.add(Point2D(legEnd.x + 0.5, legEnd.z + 0.5))
         return centripetalCatmullRom(ctrl, 14)
@@ -648,7 +673,17 @@ class IncrementalRoutePlanner(
             val pt = rawStations[surveyCursor]
             val ix = pt.x.roundToInt()
             val iz = pt.z.roundToInt()
-            samples.add(streamer.sampleColumn(ix, iz))
+            // Nearest waypoint Y hint protects ceiling dimensions (Nether) & ground roads under sky islands
+            var hintY = waypoints.first().y
+            var bestDist = Double.POSITIVE_INFINITY
+            for (wp in waypoints) {
+                val d = hypot(pt.x - (wp.x + 0.5), pt.z - (wp.z + 0.5))
+                if (d < bestDist) {
+                    bestDist = d
+                    hintY = wp.y
+                }
+            }
+            samples.add(streamer.sampleColumn(ix, iz, hintY))
             surveyCursor++
             done++
         }
@@ -667,12 +702,14 @@ class IncrementalRoutePlanner(
         }
 
         val tunnelH = cfg.effectiveTunnelHeight()
+        val minRoadY = (streamer.minBuildHeight + 4).toDouble()
+        val maxRoadY = (streamer.maxBuildHeight - tunnelH - 4).coerceAtLeast(streamer.minBuildHeight + 8).toDouble()
         val target = DoubleArray(n)
         val anchorWeight = DoubleArray(n) { 0.14 }
 
         for (i in 0 until n) {
             val s = samples[i]
-            target[i] = when {
+            val rawTarget = when {
                 s.hasLiquid && cfg.riverStrategy == RiverStrategy.SHIELD_TUNNEL -> {
                     anchorWeight[i] = 0.28
                     (s.groundY - tunnelH - 2).toDouble()
@@ -683,14 +720,15 @@ class IncrementalRoutePlanner(
                 }
                 else -> (s.groundY + 1).toDouble()
             }
+            target[i] = rawTarget.coerceIn(minRoadY, maxRoadY)
         }
 
         // Pin user waypoints firmly
         val pinned = BooleanArray(n)
-        target[0] = (waypoints.first().y + 1).toDouble()
+        target[0] = (waypoints.first().y + 1).toDouble().coerceIn(minRoadY, maxRoadY)
         pinned[0] = true
         anchorWeight[0] = 1.0
-        target[n - 1] = (waypoints.last().y + 1).toDouble()
+        target[n - 1] = (waypoints.last().y + 1).toDouble().coerceIn(minRoadY, maxRoadY)
         pinned[n - 1] = true
         anchorWeight[n - 1] = 1.0
 
@@ -705,7 +743,7 @@ class IncrementalRoutePlanner(
                     bestIdx = i
                 }
             }
-            target[bestIdx] = (wp.y + 1).toDouble()
+            target[bestIdx] = (wp.y + 1).toDouble().coerceIn(minRoadY, maxRoadY)
             pinned[bestIdx] = true
             anchorWeight[bestIdx] = 0.90
         }
@@ -726,15 +764,39 @@ class IncrementalRoutePlanner(
                 } else lap
                 val smoothPull = 0.65 * biharmonic + 0.35 * lap
                 val w = anchorWeight[i]
-                grade[i] = prevG[i] + 0.55 * (w * (target[i] - prevG[i]) + (1.0 - w) * (smoothPull - prevG[i]))
+                grade[i] = (prevG[i] + 0.55 * (w * (target[i] - prevG[i]) + (1.0 - w) * (smoothPull - prevG[i])))
+                    .coerceIn(minRoadY, maxRoadY)
             }
             // Enforce bidirectional grade constraint projection
             for (i in 1 until n) {
-                grade[i] = grade[i].coerceIn(grade[i - 1] - strictStep, grade[i - 1] + strictStep)
+                grade[i] = grade[i].coerceIn(grade[i - 1] - strictStep, grade[i - 1] + strictStep).coerceIn(minRoadY, maxRoadY)
             }
             for (i in n - 2 downTo 0) {
                 if (!pinned[i]) {
-                    grade[i] = grade[i].coerceIn(grade[i + 1] - strictStep, grade[i + 1] + strictStep)
+                    grade[i] = grade[i].coerceIn(grade[i + 1] - strictStep, grade[i + 1] + strictStep).coerceIn(minRoadY, maxRoadY)
+                }
+            }
+        }
+
+        // Ensure AUTO_VIADUCT river bridges stay above water level (unless a pinned endpoint is submerged)
+        if (cfg.riverStrategy == RiverStrategy.AUTO_VIADUCT) {
+            var bumped = false
+            for (i in 0 until n) {
+                if (!pinned[i] && samples[i].hasLiquid && grade[i] < samples[i].waterTopY + 2.0) {
+                    grade[i] = (samples[i].waterTopY + 2.0).coerceIn(minRoadY, maxRoadY)
+                    bumped = true
+                }
+            }
+            if (bumped) {
+                for (i in 1 until n) {
+                    if (!pinned[i]) {
+                        grade[i] = grade[i].coerceIn(grade[i - 1] - strictStep, grade[i - 1] + strictStep).coerceIn(minRoadY, maxRoadY)
+                    }
+                }
+                for (i in n - 2 downTo 0) {
+                    if (!pinned[i]) {
+                        grade[i] = grade[i].coerceIn(grade[i + 1] - strictStep, grade[i + 1] + strictStep).coerceIn(minRoadY, maxRoadY)
+                    }
                 }
             }
         }
