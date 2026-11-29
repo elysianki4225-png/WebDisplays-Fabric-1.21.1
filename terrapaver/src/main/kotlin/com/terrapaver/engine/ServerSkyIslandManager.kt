@@ -124,11 +124,46 @@ object ServerSkyIslandManager {
             if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.VEGETAL_DECORATION) else surfaceFeatures
         }
 
+        val surfaceStructureFeatures: List<Holder<PlacedFeature>> by lazy {
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.SURFACE_STRUCTURES)
+        }
+        val secondarySurfaceStructureFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.SURFACE_STRUCTURES) else surfaceStructureFeatures
+        }
+
+        val lakeFeatures: List<Holder<PlacedFeature>> by lazy {
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.LAKES)
+        }
+        val secondaryLakeFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.LAKES) else lakeFeatures
+        }
+
+        val localModFeatures: List<Holder<PlacedFeature>> by lazy {
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.LOCAL_MODIFICATIONS)
+        }
+        val secondaryLocalModFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.LOCAL_MODIFICATIONS) else localModFeatures
+        }
+
         val oreFeatures: List<Holder<PlacedFeature>> by lazy {
             featuresFor(plan.primaryBiome, GenerationStep.Decoration.UNDERGROUND_ORES)
         }
         val secondaryOreFeatures: List<Holder<PlacedFeature>> by lazy {
             if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.UNDERGROUND_ORES) else oreFeatures
+        }
+
+        val undergroundDecorFeatures: List<Holder<PlacedFeature>> by lazy {
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.UNDERGROUND_DECORATION)
+        }
+        val secondaryUndergroundDecorFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.UNDERGROUND_DECORATION) else undergroundDecorFeatures
+        }
+
+        val topLayerFeatures: List<Holder<PlacedFeature>> by lazy {
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.TOP_LAYER_MODIFICATION)
+        }
+        val secondaryTopLayerFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.TOP_LAYER_MODIFICATION) else topLayerFeatures
         }
 
         private fun featuresFor(holder: Holder<Biome>, step: GenerationStep.Decoration): List<Holder<PlacedFeature>> {
@@ -409,7 +444,7 @@ object ServerSkyIslandManager {
                     discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 }
             } else if (job.cfg.useVanillaFeatures &&
-                ((job.cfg.generateTreesAndFlora && job.featureAnchorIdx < job.plan.featureAnchors.size) ||
+                (((job.cfg.generateTreesAndFlora || job.cfg.generateWaterFeature) && job.featureAnchorIdx < job.plan.featureAnchors.size) ||
                     (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
             ) {
                 runVanillaFeatureBudget(job)
@@ -516,26 +551,58 @@ object ServerSkyIslandManager {
         for (u in donePlayers) activeJobs.remove(u)
     }
 
+    private enum class FeatureKind {
+        ORE,
+        UNDERGROUND_DECOR,
+        SURFACE_STRUCT_OR_LAKE,
+        VEGETATION
+    }
+
+    private fun isAllowedVanillaFeature(job: ActiveIslandJob, featureHolder: Holder<PlacedFeature>): Boolean {
+        val path = featureHolder.unwrapKey().orElse(null)?.location()?.path ?: return true
+        if (path.startsWith("spring_") || path == "patch_fire" || path == "patch_soul_fire") return false
+        if (!job.cfg.generateWaterFeature && (path == "delta" || path.startsWith("lake_"))) return false
+        return true
+    }
+
     private fun runVanillaFeatureBudget(job: ActiveIslandJob) {
         val deadlineNs = System.nanoTime() + 3_500_000L // Hard 3.5 ms tick cap so server TPS never dips!
         var attempts = 0
 
-        // Ore / geode features inside thick interior
-        while (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size && attempts < 4 && System.nanoTime() < deadlineNs) {
+        // Underground ores, geodes, dripstone clusters, sculk patches, glow lichen, & cave glowstone
+        while (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size && attempts < 5 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.caveAnchors[job.caveAnchorIdx++]
             attempts++
             val useSec = job.plan.dualBlend && (job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(anchor.x, anchor.z)]?.useSecondaryBiome == true)
-            val list = if (useSec) job.secondaryOreFeatures else job.oreFeatures
-            if (list.isNotEmpty()) {
-                val feat = list[job.mcRand.nextInt(list.size)]
-                if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5, isOreFeature = true)) {
+            val ores = (if (useSec) job.secondaryOreFeatures else job.oreFeatures).filter { isAllowedVanillaFeature(job, it) }
+            if (ores.isNotEmpty()) {
+                val feat = ores[job.mcRand.nextInt(ores.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5, kind = FeatureKind.ORE)) {
+                    job.featuresPlacedCount++
+                }
+            }
+            val underDecors = (if (useSec) job.secondaryUndergroundDecorFeatures else job.undergroundDecorFeatures).filter { isAllowedVanillaFeature(job, it) }
+            if (underDecors.isNotEmpty()) {
+                val feat = underDecors[job.mcRand.nextInt(underDecors.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 4, ryUp = 5, kind = FeatureKind.UNDERGROUND_DECOR)) {
+                    job.featuresPlacedCount++
+                }
+            }
+            val localMods = (if (useSec) job.secondaryLocalModFeatures else job.localModFeatures).filter { isAllowedVanillaFeature(job, it) }
+            if (localMods.isNotEmpty() && job.caveAnchorIdx % 3 == 0) {
+                val feat = localMods[job.mcRand.nextInt(localMods.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 8, ryDown = 5, ryUp = 6, kind = FeatureKind.UNDERGROUND_DECOR)) {
                     job.featuresPlacedCount++
                 }
             }
         }
 
-        // Surface vegetation / tree / mushroom / chorus / flower features
-        while (job.cfg.generateTreesAndFlora && job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
+        // Surface structures (Basalt Deltas delta, basalt columns, desert wells, fossils), lakes, local boulders/icebergs, vegetation, & snow layer
+        while ((job.cfg.generateTreesAndFlora || job.cfg.generateWaterFeature) &&
+            job.featureAnchorIdx < job.plan.featureAnchors.size &&
+            attempts < 7 &&
+            System.nanoTime() < deadlineNs
+        ) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
             if (job.ruinBounds.any { rb ->
                     anchor.x in (rb.minX - 4)..(rb.maxX + 4) &&
@@ -546,14 +613,51 @@ object ServerSkyIslandManager {
             }
             attempts++
             val useSec = job.plan.dualBlend && (job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(anchor.x, anchor.z)]?.useSecondaryBiome == true)
-            val list = if (useSec) job.secondarySurfaceFeatures else job.surfaceFeatures
-            if (list.isEmpty()) continue
-            // Try up to 3 random features from the biome's vegetation palette on this anchor
-            for (tryIdx in 0 until 3) {
-                val feat = list[job.mcRand.nextInt(list.size)]
-                if (placeFeatureGuarded(job, feat, anchor, rx = 12, ryDown = 3, ryUp = 18, isOreFeature = false)) {
+
+            if (job.cfg.generateWaterFeature) {
+                val lakes = (if (useSec) job.secondaryLakeFeatures else job.lakeFeatures).filter { isAllowedVanillaFeature(job, it) }
+                if (lakes.isNotEmpty() && job.mcRand.nextFloat() < 0.35f) {
+                    val feat = lakes[job.mcRand.nextInt(lakes.size)]
+                    if (placeFeatureGuarded(job, feat, anchor, rx = 8, ryDown = 4, ryUp = 4, kind = FeatureKind.SURFACE_STRUCT_OR_LAKE)) {
+                        job.featuresPlacedCount++
+                    }
+                }
+            }
+
+            val surfStructs = (if (useSec) job.secondarySurfaceStructureFeatures else job.surfaceStructureFeatures).filter { isAllowedVanillaFeature(job, it) }
+            if (surfStructs.isNotEmpty()) {
+                val feat = surfStructs[job.mcRand.nextInt(surfStructs.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 9, ryDown = 3, ryUp = 10, kind = FeatureKind.SURFACE_STRUCT_OR_LAKE)) {
                     job.featuresPlacedCount++
-                    break
+                }
+            }
+
+            if (job.cfg.generateCavesAndOres) {
+                val localMods = (if (useSec) job.secondaryLocalModFeatures else job.localModFeatures).filter { isAllowedVanillaFeature(job, it) }
+                if (localMods.isNotEmpty() && job.mcRand.nextFloat() < 0.25f) {
+                    val feat = localMods[job.mcRand.nextInt(localMods.size)]
+                    if (placeFeatureGuarded(job, feat, anchor, rx = 7, ryDown = 3, ryUp = 8, kind = FeatureKind.SURFACE_STRUCT_OR_LAKE)) {
+                        job.featuresPlacedCount++
+                    }
+                }
+            }
+
+            if (job.cfg.generateTreesAndFlora) {
+                val list = (if (useSec) job.secondarySurfaceFeatures else job.surfaceFeatures).filter { isAllowedVanillaFeature(job, it) }
+                if (list.isNotEmpty()) {
+                    // Try up to 3 random features from the biome's vegetation palette on this anchor
+                    for (tryIdx in 0 until 3) {
+                        val feat = list[job.mcRand.nextInt(list.size)]
+                        if (placeFeatureGuarded(job, feat, anchor, rx = 12, ryDown = 3, ryUp = 18, kind = FeatureKind.VEGETATION)) {
+                            job.featuresPlacedCount++
+                            break
+                        }
+                    }
+                }
+                val topLayer = (if (useSec) job.secondaryTopLayerFeatures else job.topLayerFeatures).filter { isAllowedVanillaFeature(job, it) }
+                if (topLayer.isNotEmpty() && job.mcRand.nextFloat() < 0.30f) {
+                    val feat = topLayer[job.mcRand.nextInt(topLayer.size)]
+                    placeFeatureGuarded(job, feat, anchor, rx = 8, ryDown = 2, ryUp = 6, kind = FeatureKind.VEGETATION)
                 }
             }
         }
@@ -587,7 +691,7 @@ object ServerSkyIslandManager {
         rx: Int,
         ryDown: Int,
         ryUp: Int,
-        isOreFeature: Boolean
+        kind: FeatureKind
     ): Boolean {
         val level = job.level
         val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, anchor.x, anchor.z)
@@ -617,7 +721,15 @@ object ServerSkyIslandManager {
 
         if (!placed) return false
 
-        // Record valid changes into Undo stack & revert anything that leaked outside island/satellite footprint, into ponds, into ruins/masonry, or onto outer ore shell
+        val isOreFeature = kind == FeatureKind.ORE
+        val allowContainedFluid = job.cfg.generateWaterFeature && kind == FeatureKind.SURFACE_STRUCT_OR_LAKE
+        val primaryBiomePath = job.plan.primaryBiome.unwrapKey().orElse(null)?.location()?.path ?: ""
+        val secondaryBiomePath = job.plan.secondaryBiome.unwrapKey().orElse(null)?.location()?.path ?: ""
+        val isBasaltDeltas = primaryBiomePath.contains("basalt_deltas") ||
+            (job.plan.dualBlend && secondaryBiomePath.contains("basalt_deltas"))
+
+        // First pass: revert out-of-bounds, ruin collisions, unsafe plants, fire carpets, and outer-shell ore leaks
+        val placedFluidPositions = ArrayList<BlockPos>()
         for ((pos, oldState) in before) {
             val newState = level.getBlockState(pos)
             if (newState == oldState) continue
@@ -636,24 +748,59 @@ object ServerSkyIslandManager {
                 newState.block !is DoublePlantBlock && !isValidFloraGround(belowState)
 
             val oreOnOuterShell = isOreFeature && (env == null || pos.y < env.minY + 3 || pos.y > env.maxY - 4)
-            val uncontainedSpring = !newState.fluidState.isEmpty
-            val blockedNetherDecor = !isOreFeature && (
-                newState.`is`(Blocks.FIRE) || newState.`is`(Blocks.SOUL_FIRE) ||
-                    newState.`is`(Blocks.GLOWSTONE) || newState.`is`(Blocks.MAGMA_BLOCK)
-                )
+            val isFluid = !newState.fluidState.isEmpty
+            val disallowedFluid = isFluid && (!allowContainedFluid || env == null || pos.y > env.maxY)
+            val glowstoneExposedOnTop = newState.`is`(Blocks.GLOWSTONE) &&
+                (kind != FeatureKind.UNDERGROUND_DECOR || env == null || pos.y > env.maxY - 2 || level.getBlockState(pos.above()).isAir)
+            val disallowedMagma = newState.`is`(Blocks.MAGMA_BLOCK) &&
+                !isOreFeature && kind != FeatureKind.SURFACE_STRUCT_OR_LAKE && !isBasaltDeltas
+            val blockedFire = newState.`is`(Blocks.FIRE) || newState.`is`(Blocks.SOUL_FIRE)
             val outOfBounds = !nearIsland ||
                 (env != null && pos.y < env.minY) ||
                 (env == null && pos.y < job.plan.minY) ||
-                inPond || inRuin || oreOnOuterShell || badDoublePlantBase || badSinglePlantBase ||
-                uncontainedSpring || blockedNetherDecor
+                (inPond && kind == FeatureKind.VEGETATION) ||
+                inRuin || oreOnOuterShell || badDoublePlantBase || badSinglePlantBase ||
+                disallowedFluid || glowstoneExposedOnTop || disallowedMagma || blockedFire
             if (outOfBounds) {
                 level.setBlock(pos, oldState, 2)
                 if (newState.block is DoublePlantBlock) {
                     val partner = if (newState.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.LOWER) pos.above() else pos.below()
                     before[partner]?.let { level.setBlock(partner, it, 2) }
                 }
+            } else if (isFluid) {
+                placedFluidPositions.add(pos)
             } else {
                 job.blockBackups.putIfAbsent(pos, oldState)
+            }
+        }
+
+        // Second pass: ensure every new fluid block (e.g. Basalt Deltas lava or lake_water) is strictly sealed inside solid walls & floor!
+        if (placedFluidPositions.isNotEmpty()) {
+            var changed = true
+            while (changed) {
+                changed = false
+                val it = placedFluidPositions.iterator()
+                while (it.hasNext()) {
+                    val pos = it.next()
+                    val below = level.getBlockState(pos.below())
+                    val n = level.getBlockState(pos.north())
+                    val s = level.getBlockState(pos.south())
+                    val e = level.getBlockState(pos.east())
+                    val w = level.getBlockState(pos.west())
+                    val hasAirLeak = below.isAir || n.isAir || s.isAir || e.isAir || w.isAir ||
+                        !job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(pos.x, pos.z - 1)) ||
+                        !job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(pos.x, pos.z + 1)) ||
+                        !job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(pos.x + 1, pos.z)) ||
+                        !job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(pos.x - 1, pos.z))
+                    if (hasAirLeak) {
+                        before[pos]?.let { oldState -> level.setBlock(pos, oldState, 2) }
+                        it.remove()
+                        changed = true
+                    }
+                }
+            }
+            for (pos in placedFluidPositions) {
+                before[pos]?.let { oldState -> job.blockBackups.putIfAbsent(pos, oldState) }
             }
         }
         return true
