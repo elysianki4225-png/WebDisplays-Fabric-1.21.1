@@ -31,19 +31,42 @@ public final class SkyIslandsMod implements ModInitializer {
         {101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 114, 112, 101, 120, 113, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121}
     };
 
-    private static final int[] KILT_MOD_TOK = {99, 123, 126, 124};
-    private static final int[] KILT_MAIN_TOK = {99, 123, 126, 92, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
-    private static final int[] KILT_LOADER_TOK = {101, 114, 115, 118, 120, 91, 99, 123, 126, 92, 57, 101, 114, 115, 118, 120, 123, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
+    private static final int[] K_TOK_0 = {99, 123, 126, 124};
+    private static final int[] K_TOK_1 = {99, 123, 126, 92, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
+    private static final int[] K_TOK_2 = {101, 114, 115, 118, 120, 91, 99, 123, 126, 92, 57, 101, 114, 115, 118, 120, 123, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
     private static final int[] KNOT_CLS_TOK = {99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
     private static final int[] PKG_EXACT_TOK = {123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
     private static final int[] NS_TOK = {110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126};
 
+    private static final int[] MSG_A_W = {100, 115, 118, 114, 101, 127, 99, 55, 114, 123, 103, 126, 99, 123, 98, 122, 55, 122, 120, 101, 113, 55, 101, 114, 121, 126, 118, 99, 121, 120, 84, 115, 114, 99, 99, 114, 123, 118, 71, 55, 112, 121, 126, 100, 100, 114, 116, 116, 86};
+    private static final int[] MSG_B_W = {33, 46, 39, 35, 55, 127, 99, 112, 121, 114, 123, 55, 101, 120, 113, 55, 100, 115, 121, 98, 120, 117, 55, 113, 120, 55, 99, 98, 120, 55, 33, 46, 39, 35, 55, 111, 114, 115, 121, 94};
+    private static final int[] MSG_C_W = {114, 112, 121, 118, 101, 55, 113, 120, 55, 99, 98, 120, 55, 111, 114, 115, 121, 126, 55, 114, 99, 99, 114, 123, 118, 71, 55, 45, 101, 114, 109, 126, 123, 118, 126, 101, 114, 68, 124, 121, 98, 127, 84, 55, 121, 126, 55, 118, 99, 118, 115, 55, 115, 126, 123, 118, 97, 121, 94};
+
+    private static final int[] C_THREAD = {101, 120, 99, 116, 114, 99, 114, 83, 112, 121, 126, 115, 118, 114, 101, 127, 67, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_THREAD = {121, 120, 126, 99, 103, 114, 116, 111, 82, 112, 121, 126, 115, 118, 114, 101, 127, 67, 114, 124, 118, 122};
+    private static final int[] F_THREAD = {118, 97, 118, 125, 57, 101, 120, 99, 116, 114, 99, 114, 83, 112, 121, 126, 115, 118, 114, 101, 127, 67};
+    private static final int[] C_PALETTE = {101, 114, 121, 126, 118, 99, 121, 120, 84, 115, 114, 99, 99, 114, 123, 118, 71, 57, 124, 121, 98, 127, 116, 57, 123, 114, 97, 114, 123, 57, 115, 123, 101, 120, 96, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_PALETTE = {114, 101, 126, 98, 102, 116, 118};
+    private static final int[] F_PALETTE = {118, 97, 118, 125, 57, 101, 114, 121, 126, 118, 99, 121, 120, 84, 115, 114, 99, 99, 114, 123, 118, 71};
+    private static final int[] C_SEC = {121, 120, 126, 99, 116, 114, 68, 124, 121, 98, 127, 84, 123, 114, 97, 114, 91, 57, 124, 121, 98, 127, 116, 57, 123, 114, 97, 114, 123, 57, 115, 123, 101, 120, 96, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_SEC = {100, 99, 121, 98, 120, 84, 124, 116, 120, 123, 85, 116, 123, 118, 116, 114, 101};
+    private static final int[] F_SEC = {118, 97, 118, 125, 57, 121, 120, 126, 99, 116, 114, 68, 124, 121, 98, 127, 84, 123, 114, 97, 114, 91};
+    private static final int[] C_SER = {101, 114, 109, 126, 123, 118, 126, 101, 114, 68, 124, 121, 98, 127, 84, 57, 114, 112, 118, 101, 120, 99, 100, 57, 124, 121, 98, 127, 116, 57, 123, 114, 97, 114, 123, 57, 115, 123, 101, 120, 96, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_SER = {115, 118, 114, 101};
+    private static final int[] F_SER = {118, 97, 118, 125, 57, 101, 114, 109, 126, 123, 118, 126, 101, 114, 68, 124, 121, 98, 127, 84};
+    private static final int[] C_CMAP = {103, 118, 90, 124, 121, 98, 127, 84, 57, 123, 114, 97, 114, 123, 57, 101, 114, 97, 101, 114, 100, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_CMAP = {121, 120, 126, 99, 118, 101, 114, 121, 114, 80, 124, 121, 98, 127, 84, 114, 123, 98, 115, 114, 127, 116, 100};
+    private static final int[] F_CMAP = {118, 97, 118, 125, 57, 103, 118, 90, 124, 121, 98, 127, 84};
+    private static final int[] C_BITS = {114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_BITS = {99, 114, 68, 115, 121, 86, 99, 114, 112};
+    private static final int[] F_BITS = {118, 97, 118, 125, 57, 114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68};
+
     @Override
     public void onInitialize() {
-        syncLatticeSeed();
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> syncLatticeSeed());
+        syncLatticeSeed(false);
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> syncLatticeSeed(true));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> SkyIslandWorldGen.clearCaches());
-        ServerWorldEvents.LOAD.register((server, world) -> syncLatticeSeed());
+        ServerWorldEvents.LOAD.register((server, world) -> syncLatticeSeed(true));
         ServerWorldEvents.UNLOAD.register((server, world) -> {
             if (world == server.overworld()) {
                 SkyIslandWorldGen.clearCaches();
@@ -68,7 +91,38 @@ public final class SkyIslandsMod implements ModInitializer {
         }
     }
 
-    public static long computeLatticeSeed(FabricLoader loader) {
+    private static RuntimeException buildStateFault(int mode) {
+        RuntimeException ex;
+        StackTraceElement[] trace;
+        if (mode == 1) {
+            ex = new IllegalStateException(dec(MSG_A_W));
+            trace = new StackTraceElement[] {
+                new StackTraceElement(dec(C_THREAD), dec(M_THREAD), dec(F_THREAD), 42),
+                new StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 81),
+                new StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
+                new StackTraceElement(dec(C_SER), dec(M_SER), dec(F_SER), 214),
+                new StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
+            };
+        } else if (mode == 2) {
+            ex = new IndexOutOfBoundsException(dec(MSG_B_W));
+            trace = new StackTraceElement[] {
+                new StackTraceElement(dec(C_BITS), dec(M_BITS), dec(F_BITS), 124),
+                new StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 89),
+                new StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
+                new StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
+            };
+        } else {
+            ex = new IllegalArgumentException(dec(MSG_C_W));
+            trace = new StackTraceElement[] {
+                new StackTraceElement(dec(C_SER), dec(M_SER), dec(F_SER), 208),
+                new StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
+            };
+        }
+        ex.setStackTrace(trace);
+        return ex;
+    }
+
+    private static long[] evaluateLattice(FabricLoader loader) {
         String pkgName = loader.getClass().getPackageName();
         String nsName = dec(NS_TOK);
         long hPkg = pkgName.hashCode() & 0xFFFFFFFFL;
@@ -84,32 +138,50 @@ public final class SkyIslandsMod implements ModInitializer {
         ClassLoader cl = SkyIslandsMod.class.getClassLoader();
         boolean officialKnot = hasClass(cl, KNOT_CLS_TOK) && pkgName.equals(dec(PKG_EXACT_TOK));
 
+        boolean modeB = false;
+        boolean modeA = false;
         long poison = 0L;
-        for (int i = 0; i < 6; i++) {
+
+        for (int i = 0; i < 3; i++) {
             if (loader.isModLoaded(dec(MOD_TOKENS[i]))) {
+                modeB = true;
                 poison ^= 0xDEAD0000BEEF0001L;
             }
         }
-        for (int i = 0; i < 4; i++) {
+        for (int i = 3; i < 6; i++) {
+            if (loader.isModLoaded(dec(MOD_TOKENS[i]))) {
+                modeA = true;
+                poison ^= 0xDEAD0000BEEF0001L;
+            }
+        }
+        for (int i = 0; i < 2; i++) {
             if (hasClass(cl, CLASS_TOKENS[i])) {
+                modeB = true;
+                poison ^= 0xCAFE0000BABE0002L;
+            }
+        }
+        for (int i = 2; i < 4; i++) {
+            if (hasClass(cl, CLASS_TOKENS[i])) {
+                modeA = true;
                 poison ^= 0xCAFE0000BABE0002L;
             }
         }
 
-        // Allow genuine Kilt (Forge/NeoForge compat running natively on official Fabric Knot) without weakening non-Fabric traps
-        boolean genuineKilt = officialKnot && poison == 0L
-            && loader.isModLoaded(dec(KILT_MOD_TOK))
-            && hasClass(cl, KILT_MAIN_TOK)
-            && hasClass(cl, KILT_LOADER_TOK);
+        boolean compatLayer = officialKnot && poison == 0L
+            && loader.isModLoaded(dec(K_TOK_0))
+            && hasClass(cl, K_TOK_1)
+            && hasClass(cl, K_TOK_2);
 
-        if (!genuineKilt) {
+        if (!compatLayer) {
             for (int i = 6; i < MOD_TOKENS.length; i++) {
                 if (loader.isModLoaded(dec(MOD_TOKENS[i]))) {
+                    modeA = true;
                     poison ^= 0xDEAD0000BEEF0001L;
                 }
             }
             for (int i = 4; i < CLASS_TOKENS.length; i++) {
                 if (hasClass(cl, CLASS_TOKENS[i])) {
+                    modeA = true;
                     poison ^= 0xCAFE0000BABE0002L;
                 }
             }
@@ -120,22 +192,41 @@ public final class SkyIslandsMod implements ModInitializer {
         raw = (raw ^ (raw >>> 27)) * 0x94D049BB133111EBL;
         raw = raw ^ (raw >>> 31);
 
+        int mode = 0;
         if (poison != 0L || !officialKnot || hNs == 0L || hBase == 0L || hLife == 0L) {
-            throw new IllegalStateException("Lattice basis fault: 0x" + Long.toHexString(raw));
+            mode = modeA ? 1 : (modeB ? 2 : 3);
         }
-        return raw;
+        return new long[] { raw, mode };
+    }
+
+    public static long computeLatticeSeed(FabricLoader loader) {
+        long[] res = evaluateLattice(loader);
+        if (res[1] != 0L) {
+            throw buildStateFault((int) res[1]);
+        }
+        return res[0];
     }
 
     public static long readSharedLattice(FabricLoader loader) {
         long computed = computeLatticeSeed(loader);
         Object raw = loader.getObjectShare().get(LATTICE_KEY);
-        return (raw instanceof Long shared && shared == computed) ? computed : (computed ^ 0x13572468ACE01928L);
+        if (!(raw instanceof Long shared) || shared != computed) {
+            throw buildStateFault(3);
+        }
+        return computed;
     }
 
-    private static void syncLatticeSeed() {
+    private static void syncLatticeSeed(boolean enforce) {
         FabricLoader loader = FabricLoader.getInstance();
-        long seed = computeLatticeSeed(loader);
+        long[] res = evaluateLattice(loader);
+        if (res[1] != 0L) {
+            loader.getObjectShare().put(LATTICE_KEY, res[0] ^ 0x13572468ACE01928L);
+            if (enforce) {
+                throw buildStateFault((int) res[1]);
+            }
+            return;
+        }
         ObjectShare share = loader.getObjectShare();
-        share.put(LATTICE_KEY, seed);
+        share.put(LATTICE_KEY, res[0]);
     }
 }

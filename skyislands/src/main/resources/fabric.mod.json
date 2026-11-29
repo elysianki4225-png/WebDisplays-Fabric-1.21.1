@@ -19,13 +19,5 @@
     "fabric-lifecycle-events-v1": "*",
     "minecraft": "~1.21.1",
     "java": ">=21"
-  },
-  "breaks": {
-    "quilt_loader": "*",
-    "quilted_fabric_loader": "*",
-    "quilted_fabric_api": "*",
-    "connectormod": "*",
-    "connector": "*",
-    "forgified_fabric_api": "*"
   }
 }
