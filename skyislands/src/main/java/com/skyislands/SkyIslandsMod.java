@@ -10,8 +10,10 @@ public final class SkyIslandsMod implements ModInitializer {
 
     @Override
     public void onInitialize() {
-        FabricOnlyGuard.verify();
+        FabricOnlyGuard.verifyAndPublishSeal();
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> FabricOnlyGuard.verifySeal());
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> SkyIslandWorldGen.clearCaches());
+        ServerWorldEvents.LOAD.register((server, world) -> FabricOnlyGuard.verifySeal());
         ServerWorldEvents.UNLOAD.register((server, world) -> {
             if (world == server.overworld()) {
                 SkyIslandWorldGen.clearCaches();

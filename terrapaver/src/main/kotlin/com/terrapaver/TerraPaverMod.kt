@@ -224,11 +224,47 @@ object TerraPaverMod : ModInitializer {
         }
     }
 
+    private const val FABRIC_SEAL_KEY = "terrapaver:fabric_seal"
+    @Volatile
+    private var expectedSeal: String? = null
+
+    private fun computeSeal(): String {
+        val loader = FabricLoader.getInstance()
+        val self = loader.getModContainer(MOD_ID).orElseThrow {
+            IllegalStateException("[TerraPaver] Missing ModContainer '$MOD_ID'.")
+        }
+        val fapiBase = loader.getModContainer("fabric-api-base").orElseThrow {
+            IllegalStateException("[TerraPaver] Missing ModContainer 'fabric-api-base'.")
+        }
+        val fapiNet = loader.getModContainer("fabric-networking-api-v1").orElseThrow {
+            IllegalStateException("[TerraPaver] Missing ModContainer 'fabric-networking-api-v1'.")
+        }
+        val ns = loader.mappingResolver.currentRuntimeNamespace
+        return "${self.metadata.version.friendlyString}|${fapiBase.metadata.id}|${fapiNet.metadata.id}|$ns"
+    }
+
+    fun verifySeal() {
+        val loader = FabricLoader.getInstance()
+        if (!loader.javaClass.name.startsWith("net.fabricmc.loader.") ||
+            !loader.mappingResolver.namespaces.contains("intermediary")
+        ) {
+            error("[TerraPaver] Non-Fabric runtime rejected.")
+        }
+        val expected = expectedSeal
+        val shared = loader.objectShare.get(FABRIC_SEAL_KEY)
+        if (expected == null || shared !is String || shared != expected || shared != computeSeal()) {
+            error("[TerraPaver] Fabric runtime seal mismatch; partial porting or loader tampering detected.")
+        }
+    }
+
     private fun verifyOfficialFabricOnly() {
         val loader = FabricLoader.getInstance()
         val implName = loader.javaClass.name
         if (!implName.startsWith("net.fabricmc.loader.")) {
             error("[TerraPaver] Unsupported loader '$implName'. Official Fabric Loader is required.")
+        }
+        if (!loader.mappingResolver.namespaces.contains("intermediary")) {
+            error("[TerraPaver] Missing Fabric Intermediary namespace; non-Fabric runtime rejected.")
         }
         val forbiddenMods = listOf(
             "quilt_loader", "quilted_fabric_loader", "quilted_fabric_api",
@@ -256,5 +292,8 @@ object TerraPaverMod : ModInitializer {
                 // Expected on official Fabric
             }
         }
+        val seal = computeSeal()
+        expectedSeal = seal
+        loader.objectShare.put(FABRIC_SEAL_KEY, seal)
     }
 }

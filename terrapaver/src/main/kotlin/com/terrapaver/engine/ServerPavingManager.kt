@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.config.PavingConfig
 import com.terrapaver.network.TerraPaverNet
 import com.terrapaver.util.TerraPaverLog
@@ -304,6 +305,7 @@ object ServerPavingManager {
     }
 
     fun tick(server: MinecraftServer) {
+        if (previewJobs.isNotEmpty() || activeJobs.isNotEmpty()) TerraPaverMod.verifySeal()
         // Step background AI route previews
         if (previewJobs.isNotEmpty()) {
             val donePreviews = ArrayList<UUID>()

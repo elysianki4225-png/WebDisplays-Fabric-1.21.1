@@ -52,7 +52,7 @@ public final class SkyIslandPlanner {
     private SkyIslandPlanner() {}
 
     private static boolean hasBetterEnd() {
-        FabricOnlyGuard.verify();
+        FabricOnlyGuard.verifySeal();
         return HAS_BETTER_END;
     }
 
@@ -573,7 +573,7 @@ public final class SkyIslandPlanner {
         boolean isEndDimension,
         Holder<Biome> localBiome
     ) {
-        FabricOnlyGuard.verify();
+        FabricOnlyGuard.verifySeal();
         Random rng = new Random(seed);
         int minBuildY = level.getMinBuildHeight();
         int maxBuildY = level.getMaxBuildHeight();

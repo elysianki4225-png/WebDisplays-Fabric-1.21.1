@@ -49,7 +49,7 @@ public final class SkyIslandWorldGen {
     }
 
     public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk) {
-        FabricOnlyGuard.verify();
+        FabricOnlyGuard.verifySeal();
         ServerLevel serverLevel = level.getLevel();
         if (serverLevel.dimensionType().hasCeiling()) return; // Skip Nether / ceiling dimensions
 
