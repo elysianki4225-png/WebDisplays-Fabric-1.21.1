@@ -153,9 +153,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             path.contains("basalt") || path.contains("soul_sand")
         ) return 6
         if (path.contains("end") && !path.contains("meadow")) return 7
-        if (path.contains("ocean") || path.contains("river") || path.contains("beach")) return 5
+        if (path.contains("ocean") || path.contains("river") || path.contains("beach") || path.contains("stony_shore")) return 5
         if (path.contains("snow") || path.contains("frozen") || path.contains("ice") || path.contains("grove") ||
-            path.contains("peaks") || path.contains("taiga") || temp <= 0.25f
+            path.contains("peaks") || path.contains("taiga") || path.contains("windswept_hills") ||
+            path.contains("windswept_gravelly") || temp <= 0.25f
         ) return 2
         if (path.contains("desert") || path.contains("badlands") || path.contains("savanna") || temp >= 1.2f) return 3
         if (path.contains("jungle") || path.contains("swamp") || path.contains("mangrove") ||

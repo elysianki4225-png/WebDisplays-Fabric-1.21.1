@@ -559,26 +559,51 @@ object ServerBiomeManager {
                 val targetHolder = pickHolderFn(bx, bz)
                 val targetId = targetHolder.key().location()
                 val path = targetId.path
-                val isDesert = path.contains("desert") || path.contains("beach")
+                val isDesert = path.contains("desert") || path == "beach" || path == "warm_ocean"
                 val isBadlands = path.contains("badlands")
                 val isMushroom = path.contains("mushroom")
+                val isLush = path.contains("lush")
+                val isDeepDark = path.contains("deep_dark")
+                val isDripstone = path.contains("dripstone")
+                val isPodzol = path.contains("old_growth_pine") || path.contains("old_growth_spruce") || path.contains("bamboo")
+                val isMangrove = path.contains("mangrove")
+                val isCrimson = path.contains("crimson")
+                val isWarped = path.contains("warped")
+                val isSoulValley = path.contains("soul_sand")
+                val isBasalt = path.contains("basalt")
+                val isNetherWastes = path.contains("nether_wastes")
+                val isEnd = path.contains("end") && !path.contains("meadow")
                 val isSnowy = path.contains("snowy") || path.contains("frozen") || path.contains("ice") || path.contains("peaks")
-                val isSwamp = path.contains("swamp") || path.contains("mangrove")
+                val isSwamp = path.contains("swamp") || isMangrove
 
                 val curState = level.getBlockState(pos)
                 if (cfg.adaptSurfaceBlocks && curState.fluidState.isEmpty) {
-                    val replacement: BlockState? = when {
-                        isDesert && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) || curState.`is`(Blocks.MYCELIUM)) ->
-                            Blocks.SAND.defaultBlockState()
-                        isBadlands && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT)) ->
-                            Blocks.RED_SAND.defaultBlockState()
-                        isMushroom && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) || curState.`is`(Blocks.SAND)) ->
-                            Blocks.MYCELIUM.defaultBlockState()
-                        isSwamp && curState.`is`(Blocks.SAND) ->
-                            Blocks.GRASS_BLOCK.defaultBlockState()
-                        !isDesert && !isBadlands && !isMushroom && (curState.`is`(Blocks.SAND) || curState.`is`(Blocks.RED_SAND) || curState.`is`(Blocks.MYCELIUM)) ->
-                            Blocks.GRASS_BLOCK.defaultBlockState()
-                        else -> null
+                    val replaceableNatural = curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) ||
+                        curState.`is`(Blocks.COARSE_DIRT) || curState.`is`(Blocks.PODZOL) ||
+                        curState.`is`(Blocks.SAND) || curState.`is`(Blocks.RED_SAND) ||
+                        curState.`is`(Blocks.MYCELIUM) || curState.`is`(Blocks.MOSS_BLOCK) ||
+                        curState.`is`(Blocks.MUD) || curState.`is`(Blocks.SNOW_BLOCK) ||
+                        curState.`is`(Blocks.NETHERRACK) || curState.`is`(Blocks.CRIMSON_NYLIUM) ||
+                        curState.`is`(Blocks.WARPED_NYLIUM) || curState.`is`(Blocks.SOUL_SAND) ||
+                        curState.`is`(Blocks.BASALT) || curState.`is`(Blocks.END_STONE) ||
+                        curState.`is`(Blocks.SCULK) || curState.`is`(Blocks.DRIPSTONE_BLOCK)
+                    val replacement: BlockState? = if (!replaceableNatural) null else when {
+                        isCrimson -> Blocks.CRIMSON_NYLIUM.defaultBlockState()
+                        isWarped -> Blocks.WARPED_NYLIUM.defaultBlockState()
+                        isSoulValley -> Blocks.SOUL_SAND.defaultBlockState()
+                        isBasalt -> Blocks.BASALT.defaultBlockState()
+                        isNetherWastes -> Blocks.NETHERRACK.defaultBlockState()
+                        isEnd -> Blocks.END_STONE.defaultBlockState()
+                        isDeepDark -> Blocks.SCULK.defaultBlockState()
+                        isLush -> Blocks.MOSS_BLOCK.defaultBlockState()
+                        isDripstone -> Blocks.DRIPSTONE_BLOCK.defaultBlockState()
+                        isMangrove -> Blocks.MUD.defaultBlockState()
+                        isDesert -> Blocks.SAND.defaultBlockState()
+                        isBadlands -> Blocks.RED_SAND.defaultBlockState()
+                        isMushroom -> Blocks.MYCELIUM.defaultBlockState()
+                        isPodzol -> Blocks.PODZOL.defaultBlockState()
+                        isSwamp -> Blocks.GRASS_BLOCK.defaultBlockState()
+                        else -> Blocks.GRASS_BLOCK.defaultBlockState()
                     }
                     if (replacement != null && replacement != curState) {
                         blockBackups.putIfAbsent(pos.asLong(), curState)

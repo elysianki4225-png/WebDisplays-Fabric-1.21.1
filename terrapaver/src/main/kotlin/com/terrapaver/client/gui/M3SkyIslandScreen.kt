@@ -28,7 +28,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private data class BiomeEntry(
         val id: String,
+        val namespace: String,
+        val path: String,
         val displayName: String,
+        val category: Int,
         val grassColor: Int
     )
 
@@ -53,6 +56,9 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private var cfg: SkyIslandConfig = SkyIslandConfig.loadClient().copySanitized()
     private var activeTab = 0
+    private var categoryFilter = 0
+    private var modNamespaces: List<String> = listOf("")
+    private var selectedModIdx = 0
     private val tabScroll = IntArray(4)
     private var lastContentHeight = 0
 
@@ -119,23 +125,65 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private fun loadBiomesFromRegistry() {
         allBiomes.clear()
+        val nsSet = LinkedHashSet<String>()
+        nsSet.add("")
         val level = Minecraft.getInstance().level ?: return
         val reg = level.registryAccess().registryOrThrow(Registries.BIOME)
         for (entry in reg.entrySet()) {
             val loc = entry.key.location()
+            val ns = loc.namespace
+            val path = loc.path
+            nsSet.add(ns)
             val id = loc.toString()
-            val tKey = "biome.${loc.namespace}.${loc.path}"
-            val name = if (I18n.exists(tKey)) I18n.get(tKey) else loc.path.replace('_', ' ')
+            val tKey = "biome.$ns.$path"
+            val name = if (I18n.exists(tKey)) I18n.get(tKey) else path.replace('_', ' ')
+            val cat = classifyBiome(ns, path, entry.value.baseTemperature)
             val grass = (entry.value.getGrassColor(0.0, 0.0) and 0xFFFFFF) or (0xFF shl 24)
-            allBiomes.add(BiomeEntry(id, name, grass))
+            allBiomes.add(BiomeEntry(id, ns, path, name, cat, grass))
         }
-        allBiomes.sortWith(compareBy({ !it.id.startsWith("minecraft:") }, { it.displayName }))
+        modNamespaces = nsSet.toList()
+        if (selectedModIdx >= modNamespaces.size) selectedModIdx = 0
+        allBiomes.sortWith(
+            compareBy<BiomeEntry> { it.id != cfg.targetBiome }
+                .thenBy { !cfg.dualBiomeBlend || it.id != cfg.secondaryBiome }
+                .thenBy { it.namespace != "minecraft" }
+                .thenBy { it.displayName }
+        )
+    }
+
+    private fun classifyBiome(ns: String, path: String, temp: Float): Int {
+        if (path.contains("nether") || path.contains("crimson") || path.contains("warped") ||
+            path.contains("basalt") || path.contains("soul_sand")
+        ) return 6
+        if (path.contains("end") && !path.contains("meadow")) return 7
+        if (path.contains("ocean") || path.contains("river") || path.contains("beach") || path.contains("stony_shore")) return 5
+        if (path.contains("snow") || path.contains("frozen") || path.contains("ice") || path.contains("grove") ||
+            path.contains("peaks") || path.contains("taiga") || path.contains("windswept_hills") ||
+            path.contains("windswept_gravelly") || temp <= 0.25f
+        ) return 2
+        if (path.contains("desert") || path.contains("badlands") || path.contains("savanna") || temp >= 1.2f) return 3
+        if (path.contains("jungle") || path.contains("swamp") || path.contains("mangrove") ||
+            path.contains("lush") || path.contains("mushroom") || path.contains("dripstone") || path.contains("deep_dark")
+        ) return 4
+        if (ns != "minecraft") return 8
+        return 1
     }
 
     private fun rebuildFilter() {
         val q = lastQuery.trim().lowercase()
+        val modFilter = modNamespaces.getOrElse(selectedModIdx) { "" }
         filteredBiomes = allBiomes.filter { entry ->
-            q.isEmpty() || entry.displayName.lowercase().contains(q) || entry.id.lowercase().contains(q)
+            val modOk = modFilter.isEmpty() || entry.namespace == modFilter
+            val catOk = when (categoryFilter) {
+                0 -> true
+                8 -> entry.namespace != "minecraft"
+                else -> entry.category == categoryFilter
+            }
+            val qOk = q.isEmpty() ||
+                entry.displayName.lowercase().contains(q) ||
+                entry.id.lowercase().contains(q) ||
+                entry.path.lowercase().contains(q)
+            modOk && catOk && qOk
         }
     }
 
@@ -214,15 +262,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         contentH = winH - barH - footerH - 16
 
         // Search box visibility only on Biome tab when biome list is shown
-        val showSearch = activeTab == 1 && (cfg.biomeMode == SkyBiomeMode.SELECTED || cfg.dualBiomeBlend) && tabScroll[1] < 24
+        val showSearch = activeTab == 1 && (cfg.biomeMode == SkyBiomeMode.SELECTED || cfg.dualBiomeBlend)
         searchBox?.let { box ->
             box.visible = showSearch
             box.setEditable(showSearch)
-            if (showSearch) {
-                box.x = contentX + 16
-                box.y = contentY + 10 - tabScroll[1]
-                box.width = contentW - 32
-            }
         }
 
         clipTop = contentY
@@ -232,7 +275,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         var y = contentY - tabScroll[activeTab] + 2
         y = when (activeTab) {
             0 -> renderShapeTab(g, contentX, y, contentW, mouseX, mouseY)
-            1 -> renderBiomeTab(g, contentX, y, contentW, mouseX, mouseY)
+            1 -> renderBiomeTab(g, contentX, y, contentW, mouseX, mouseY, delta)
             2 -> renderFeaturesTab(g, contentX, y, contentW, mouseX, mouseY)
             else -> renderPlacementTab(g, contentX, y, contentW, mouseX, mouseY)
         }
@@ -245,10 +288,6 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             val thumbH = ((contentH.toFloat() / lastContentHeight.toFloat()) * contentH).roundToInt().coerceIn(22, contentH - 8)
             val thumbY = contentY + ((tabScroll[activeTab].toFloat() / maxScroll.toFloat()) * (contentH - thumbH)).roundToInt()
             M3Draw.fillRoundedRect(g, contentX + contentW - 4, thumbY, 3, thumbH, 2, t.outlineVariant)
-        }
-
-        if (showSearch) {
-            searchBox?.render(g, mouseX, mouseY, delta)
         }
 
         // Right-side visual overview card
@@ -347,19 +386,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         return y
     }
 
-    private fun renderBiomeTab(g: GuiGraphics, x: Int, startY: Int, w: Int, mouseX: Int, mouseY: Int): Int {
+    private fun renderBiomeTab(g: GuiGraphics, x: Int, startY: Int, w: Int, mouseX: Int, mouseY: Int, delta: Float): Int {
         var y = startY
         val t = theme()
         val showPicker = cfg.biomeMode == SkyBiomeMode.SELECTED || cfg.dualBiomeBlend
-
-        if (showPicker) {
-            M3Draw.fillRoundedRect(g, x + 6, y + 2, w - 14, 24, 12, t.surfaceContainer)
-            M3Draw.strokeRoundedRect(g, x + 6, y + 2, w - 14, 24, 12, t.outlineVariant)
-            if (lastQuery.isEmpty() && searchBox?.isFocused != true) {
-                g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.biome.search_hint"), w - 34), x + 16, y + 10, t.onSurfaceVariant, false)
-            }
-            y += 32
-        }
 
         // Strict Vertical Biome Isolation Card
         y = drawSectionCard(g, x, y, w, 108) { cx, cy, cw ->
@@ -410,19 +440,119 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
         if (showPicker) {
             y += 10
-            val maxShow = min(filteredBiomes.size, 36)
-            val rows = (maxShow + 1) / 2
-            val cardH = 30 + rows * 28
+            val innerW = w - 32
+            val catKeys = arrayOf(
+                "terrapaver.biome.cat.all",
+                "terrapaver.biome.cat.forest",
+                "terrapaver.biome.cat.cold",
+                "terrapaver.biome.cat.dry",
+                "terrapaver.biome.cat.lush",
+                "terrapaver.biome.cat.water",
+                "terrapaver.biome.cat.nether",
+                "terrapaver.biome.cat.end",
+                "terrapaver.biome.cat.modded"
+            )
+            // Compute category chip layout height beforehand so cardH wraps cleanly around ALL filteredBiomes
+            var chipLines = 1
+            var simX = 0
+            val hasModded = modNamespaces.size > 2 || allBiomes.any { it.namespace != "minecraft" }
+            for (i in catKeys.indices) {
+                if (i == 8 && !hasModded) continue
+                val cwChip = font.width(I18n.get(catKeys[i])) + 14
+                if (simX > 0 && simX + cwChip > innerW) {
+                    simX = 0
+                    chipLines++
+                }
+                simX += cwChip + 4
+            }
+            if (modNamespaces.size > 2) {
+                val modName = modNamespaces.getOrElse(selectedModIdx) { "" }.ifEmpty { I18n.get("terrapaver.biome.mod_all") }
+                val mw = font.width(M3Draw.fitText(font, modName, 96)) + 14
+                if (simX > 0 && simX + mw > innerW) {
+                    chipLines++
+                }
+            }
+
+            val chipsHeight = chipLines * 24
+            val rows = (filteredBiomes.size + 1) / 2
+            val headerAndFilterH = 20 + 30 + chipsHeight + 6
+            val cardH = headerAndFilterH + rows * 28 + 10
+
             y = drawSectionCard(g, x, y, w, cardH) { cx, cy, cw ->
                 val titleKey = if (pickingSecondary && cfg.dualBiomeBlend) "terrapaver.island.pick_secondary" else "terrapaver.island.pick_primary"
-                drawHeader(g, cx, cy, "${I18n.get(titleKey)} (${filteredBiomes.size})")
+                drawHeader(g, cx, cy, "${I18n.get(titleKey)} (${filteredBiomes.size}/${allBiomes.size})")
+
+                // Search pill
+                val searchY = cy + 16
+                val focused = searchBox?.isFocused == true
+                M3Draw.fillRoundedRect(g, cx, searchY, cw, 24, 12, t.surfaceContainer)
+                M3Draw.strokeRoundedRect(g, cx, searchY, cw, 24, 12, if (focused) t.primary else t.outlineVariant)
+                searchBox?.let { box ->
+                    box.x = cx + 10
+                    box.y = searchY + 8
+                    box.width = (cw - 20).coerceAtLeast(30)
+                    box.setTextColor(t.onSurface)
+                    if (searchY + 24 >= clipTop && searchY <= clipBottom) {
+                        if (lastQuery.isEmpty() && !focused) {
+                            g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.biome.search_hint"), cw - 20), cx + 10, searchY + 8, t.onSurfaceVariant, false)
+                        }
+                        box.render(g, mouseX, mouseY, delta)
+                    }
+                }
+
+                // Category filter chips
+                var chipX = cx
+                var chipY = searchY + 30
+                for (i in catKeys.indices) {
+                    if (i == 8 && !hasModded) continue
+                    val lbl = I18n.get(catKeys[i])
+                    val cwChip = font.width(lbl) + 14
+                    if (chipX > cx && chipX + cwChip > cx + cw) {
+                        chipX = cx
+                        chipY += 24
+                    }
+                    val sel = categoryFilter == i
+                    val hov = mouseX in chipX..(chipX + cwChip) && mouseY in chipY..(chipY + 20) && mouseY in clipTop..clipBottom
+                    val bg = if (sel) t.primaryContainer else if (hov) t.surfaceHigh else t.surfaceContainer
+                    if (chipY + 20 >= clipTop - 4 && chipY <= clipBottom + 4) {
+                        M3Draw.fillRoundedRect(g, chipX, chipY, cwChip, 20, 10, bg)
+                        g.drawString(font, lbl, chipX + 7, chipY + 6, if (sel) t.onPrimaryContainer else t.onSurfaceVariant, false)
+                    }
+                    clickRegions.add(ClickRegion(chipX, chipY, cwChip, 20) {
+                        categoryFilter = i
+                        rebuildFilter()
+                    })
+                    chipX += cwChip + 4
+                }
+                if (modNamespaces.size > 2) {
+                    val modName = modNamespaces.getOrElse(selectedModIdx) { "" }.ifEmpty { I18n.get("terrapaver.biome.mod_all") }
+                    val modLbl = M3Draw.fitText(font, modName, 96)
+                    val mw = font.width(modLbl) + 14
+                    if (chipX > cx && chipX + mw > cx + cw) {
+                        chipX = cx
+                        chipY += 24
+                    }
+                    val modActive = selectedModIdx != 0
+                    if (chipY + 20 >= clipTop - 4 && chipY <= clipBottom + 4) {
+                        M3Draw.fillRoundedRect(g, chipX, chipY, mw, 20, 10, if (modActive) t.secondaryContainer else t.surfaceContainer)
+                        g.drawString(font, modLbl, chipX + 7, chipY + 6, if (modActive) t.onSecondaryContainer else t.primary, false)
+                    }
+                    clickRegions.add(ClickRegion(chipX, chipY, mw, 20) {
+                        selectedModIdx = (selectedModIdx + 1) % max(1, modNamespaces.size)
+                        rebuildFilter()
+                    })
+                }
+
+                // Render ALL filtered biomes with smooth viewport culling (zero 36-item cap!)
+                val gridStartY = cy + headerAndFilterH
                 val colW = (cw - 8) / 2
-                for (i in 0 until maxShow) {
+                for (i in filteredBiomes.indices) {
                     val b = filteredBiomes[i]
                     val col = i % 2
                     val row = i / 2
                     val bx = cx + col * (colW + 8)
-                    val by = cy + 20 + row * 28
+                    val by = gridStartY + row * 28
+                    if (by + 24 < clipTop - 6 || by > clipBottom + 6) continue
                     val selected = if (pickingSecondary && cfg.dualBiomeBlend) cfg.secondaryBiome == b.id else cfg.targetBiome == b.id
                     drawBiomeChip(g, bx, by, colW, 24, b.displayName, b.grassColor, selected, mouseX, mouseY) {
                         if (pickingSecondary && cfg.dualBiomeBlend) {

@@ -75,6 +75,7 @@ object ServerSkyIslandManager {
         var featureAnchorIdx = 0
         var caveAnchorIdx = 0
         var featuresPlacedCount = 0
+        var fallbackFloraHandled = false
         var ruinPlacedId: String? = null
         val blockBackups = LinkedHashMap<Long, BlockState>(plan.placements.size + 1024)
         val spawnedEntityIds = ArrayList<UUID>()
@@ -82,19 +83,23 @@ object ServerSkyIslandManager {
         val mcRand: RandomSource = RandomSource.create(plan.seed)
 
         val surfaceFeatures: List<Holder<PlacedFeature>> by lazy {
-            try {
-                val steps = plan.primaryBiome.value().generationSettings.features()
-                val idx = GenerationStep.Decoration.VEGETAL_DECORATION.ordinal
-                if (idx < steps.size) steps[idx].toList() else emptyList()
-            } catch (_: Exception) {
-                emptyList()
-            }
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.VEGETAL_DECORATION)
+        }
+        val secondarySurfaceFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.VEGETAL_DECORATION) else surfaceFeatures
         }
 
         val oreFeatures: List<Holder<PlacedFeature>> by lazy {
-            try {
-                val steps = plan.primaryBiome.value().generationSettings.features()
-                val idx = GenerationStep.Decoration.UNDERGROUND_ORES.ordinal
+            featuresFor(plan.primaryBiome, GenerationStep.Decoration.UNDERGROUND_ORES)
+        }
+        val secondaryOreFeatures: List<Holder<PlacedFeature>> by lazy {
+            if (plan.dualBlend) featuresFor(plan.secondaryBiome, GenerationStep.Decoration.UNDERGROUND_ORES) else oreFeatures
+        }
+
+        private fun featuresFor(holder: Holder<Biome>, step: GenerationStep.Decoration): List<Holder<PlacedFeature>> {
+            return try {
+                val steps = holder.value().generationSettings.features()
+                val idx = step.ordinal
                 if (idx < steps.size) steps[idx].toList() else emptyList()
             } catch (_: Exception) {
                 emptyList()
@@ -317,11 +322,36 @@ object ServerSkyIslandManager {
                 job.ruinHandled = true
                 if (job.cfg.includeVanillaRuin && job.plan.ruinSite != null) {
                     job.ruinPlacedId = placeVanillaRuin(job)
+                    if (job.ruinPlacedId == null && job.plan.fallbackRuinPlacements.isNotEmpty()) {
+                        for (item in job.plan.fallbackRuinPlacements) {
+                            val pos = BlockPos.of(item.posLong)
+                            val cur = job.level.getBlockState(pos)
+                            job.blockBackups.putIfAbsent(item.posLong, cur)
+                            job.level.setBlock(pos, item.state, 2)
+                        }
+                        job.ruinPlacedId = "terrapaver:biome_shrine_fallback"
+                    }
                 }
             } else if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
                 (job.featureAnchorIdx < job.plan.featureAnchors.size || (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
             ) {
                 runVanillaFeatureBudget(job)
+            } else if (!job.fallbackFloraHandled) {
+                job.fallbackFloraHandled = true
+                // Guarantee every biome (including underground/high-altitude/modded biomes whose PlacedFeatures
+                // may be height-range-gated at sky Y) still receives rich, unmistakable biome-matched flora!
+                if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
+                    job.featuresPlacedCount < 3 && job.plan.fallbackFloraPlacements.isNotEmpty()
+                ) {
+                    for (item in job.plan.fallbackFloraPlacements) {
+                        val pos = BlockPos.of(item.posLong)
+                        val cur = job.level.getBlockState(pos)
+                        if (cur.isAir || cur.canBeReplaced()) {
+                            job.blockBackups.putIfAbsent(item.posLong, cur)
+                            job.level.setBlock(pos, item.state, 2)
+                        }
+                    }
+                }
             } else {
                 // Finished all stages: spawn biome wildlife and finalize!
                 for ((spawnPos, entityType) in job.plan.wildlifeSpawns) {
@@ -396,8 +426,6 @@ object ServerSkyIslandManager {
     }
 
     private fun runVanillaFeatureBudget(job: ActiveIslandJob) {
-        val level = job.level
-        val gen = level.chunkSource.generator
         val deadlineNs = System.nanoTime() + 3_500_000L // Hard 3.5 ms tick cap so server TPS never dips!
         var attempts = 0
 
@@ -405,7 +433,8 @@ object ServerSkyIslandManager {
         while (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size && attempts < 4 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.caveAnchors[job.caveAnchorIdx++]
             attempts++
-            val list = job.oreFeatures
+            val useSec = job.plan.dualBlend && (job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(anchor.x, anchor.z)]?.useSecondaryBiome == true)
+            val list = if (useSec) job.secondaryOreFeatures else job.oreFeatures
             if (list.isNotEmpty()) {
                 val feat = list[job.mcRand.nextInt(list.size)]
                 if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5)) {
@@ -418,10 +447,11 @@ object ServerSkyIslandManager {
         while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
             attempts++
-            val list = job.surfaceFeatures
+            val useSec = job.plan.dualBlend && (job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(anchor.x, anchor.z)]?.useSecondaryBiome == true)
+            val list = if (useSec) job.secondarySurfaceFeatures else job.surfaceFeatures
             if (list.isEmpty()) continue
-            // Try up to 2 random features from the biome's vegetation palette on this anchor
-            for (tryIdx in 0 until 2) {
+            // Try up to 3 random features from the biome's vegetation palette on this anchor
+            for (tryIdx in 0 until 3) {
                 val feat = list[job.mcRand.nextInt(list.size)]
                 if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 2, ryUp = 16)) {
                     job.featuresPlacedCount++
@@ -597,7 +627,11 @@ object ServerSkyIslandManager {
 
     private fun buildRuinSearchTokens(biomePath: String, mode: SkyVanillaRuinMode): List<String> {
         return when (mode) {
-            SkyVanillaRuinMode.RUINED_PORTAL -> listOf("ruined_portal/")
+            SkyVanillaRuinMode.RUINED_PORTAL -> when {
+                biomePath.contains("nether") || biomePath.contains("crimson") || biomePath.contains("warped") ||
+                    biomePath.contains("basalt") || biomePath.contains("soul_sand") -> listOf("ruined_portal/")
+                else -> listOf("ruined_portal/")
+            }
             SkyVanillaRuinMode.VILLAGE_HOUSE -> when {
                 biomePath.contains("desert") -> listOf("village/desert/houses/")
                 biomePath.contains("snow") || biomePath.contains("frozen") || biomePath.contains("ice") -> listOf("village/snowy/houses/")
@@ -608,23 +642,35 @@ object ServerSkyIslandManager {
             SkyVanillaRuinMode.TEMPLE_OUTPOST -> when {
                 biomePath.contains("desert") -> listOf("desert_pyramid", "pillager_outpost/")
                 biomePath.contains("jungle") -> listOf("jungle_pyramid", "pillager_outpost/")
-                biomePath.contains("snow") || biomePath.contains("ice") -> listOf("igloo/top", "pillager_outpost/")
+                biomePath.contains("snow") || biomePath.contains("ice") || biomePath.contains("frozen") -> listOf("igloo/top", "pillager_outpost/")
                 biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "pillager_outpost/")
+                biomePath.contains("ocean") -> listOf("ocean_ruin/", "shipwreck/")
+                biomePath.contains("badlands") -> listOf("mineshaft", "pillager_outpost/")
                 else -> listOf("pillager_outpost/watchtower", "pillager_outpost/feature_")
             }
             SkyVanillaRuinMode.TRAIL_RUINS -> listOf("trail_ruins/")
             SkyVanillaRuinMode.AUTO_MATCH -> when {
-                biomePath.contains("desert") -> listOf("village/desert/houses/", "ruined_portal/")
+                biomePath.contains("desert") -> listOf("village/desert/houses/", "desert_pyramid", "ruined_portal/")
+                biomePath.contains("badlands") -> listOf("ruined_portal/", "trail_ruins/")
                 biomePath.contains("snow") || biomePath.contains("frozen") || biomePath.contains("ice") || biomePath.contains("peaks") ->
                     listOf("igloo/top", "village/snowy/houses/", "pillager_outpost/feature_")
-                biomePath.contains("jungle") -> listOf("trail_ruins/", "ruined_portal/")
+                biomePath.contains("stony") || biomePath.contains("windswept") ->
+                    listOf("pillager_outpost/feature_", "trail_ruins/", "ruined_portal/")
+                biomePath.contains("jungle") || biomePath.contains("bamboo") -> listOf("jungle_pyramid", "trail_ruins/", "ruined_portal/")
                 biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "trail_ruins/")
                 biomePath.contains("taiga") || biomePath.contains("grove") -> listOf("village/taiga/houses/", "trail_ruins/")
                 biomePath.contains("savanna") -> listOf("village/savanna/houses/", "ruined_portal/")
+                biomePath.contains("ocean") || biomePath.contains("beach") -> listOf("ocean_ruin/", "shipwreck/", "ruined_portal/")
+                biomePath.contains("lush") || biomePath.contains("dripstone") -> listOf("trail_ruins/", "ancient_city/structures/", "ruined_portal/")
+                biomePath.contains("mushroom") -> listOf("trail_ruins/", "ruined_portal/")
+                biomePath.contains("soul_sand") -> listOf("nether_fossils/", "bastion/", "ruined_portal/")
                 biomePath.contains("crimson") || biomePath.contains("warped") || biomePath.contains("nether") || biomePath.contains("basalt") ->
-                    listOf("nether_fossils/", "ruined_portal/")
+                    listOf("bastion/", "nether_fossils/", "ruined_portal/")
                 biomePath.contains("end") && !biomePath.contains("meadow") -> listOf("end_city/ship", "end_city/tower", "end_city/bridge_end")
                 biomePath.contains("deep_dark") -> listOf("ancient_city/structures/", "ruined_portal/")
+                biomePath.contains("dark_forest") -> listOf("pillager_outpost/feature_", "trail_ruins/", "ruined_portal/")
+                biomePath.contains("cherry") || biomePath.contains("flower") || biomePath.contains("meadow") ->
+                    listOf("trail_ruins/", "village/plains/houses/", "ruined_portal/")
                 else -> listOf("village/plains/houses/", "trail_ruins/", "ruined_portal/")
             }
         }
