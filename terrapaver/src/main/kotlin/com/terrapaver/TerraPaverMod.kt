@@ -357,11 +357,9 @@ object TerraPaverMod : ModInitializer {
             break
         }
         val tailLen = (real.size - anchor).coerceAtLeast(0)
-        val out = head.copyOf(head.size + tailLen)
-        if (tailLen > 0) {
-            System.arraycopy(real, anchor, out, head.size, tailLen)
+        return Array(head.size + tailLen) { idx ->
+            if (idx < head.size) head[idx] else real[anchor + idx - head.size]
         }
-        return out
     }
 
     private fun buildStateFault(mode: Int, inWorld: Boolean): Throwable {
