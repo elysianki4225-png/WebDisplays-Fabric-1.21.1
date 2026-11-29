@@ -351,6 +351,14 @@
   "terrapaver.island.spec.ruin": "Structure",
   "terrapaver.island.persist_note": "Saved to Vanilla Chunks (Persists if Uninstalled)",
 
+  "terrapaver.island.section.ecology_flora": "Flora, Caves & Wildlife",
+  "terrapaver.island.section.water_sky": "Water, Sky & Bridges",
+  "terrapaver.island.section.ruin_source": "Ruins & Architecture",
+  "terrapaver.island.ruin_src.none": "No Ruins",
+  "terrapaver.island.ruin_src.vanilla": "Vanilla Biome Ruins",
+  "terrapaver.island.ruin_src.custom": "TerraPaver Custom",
+  "terrapaver.island.opt.bridges_hint": "Inter-Island Bridges (requires Archipelago / Terrace)",
+
   "terrapaver.log.header": "[TerraPaver] Latest %d diagnostic log lines:",
   "terrapaver.log.dumped": "[TerraPaver] Diagnostic report saved to: %s"
 }

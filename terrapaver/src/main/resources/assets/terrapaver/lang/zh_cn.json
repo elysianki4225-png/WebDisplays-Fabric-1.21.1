@@ -351,6 +351,14 @@
   "terrapaver.island.spec.ruin": "建筑",
   "terrapaver.island.persist_note": "原生区块直写 · 卸载模组后永久保留",
 
+  "terrapaver.island.section.ecology_flora": "植被、溶洞与生物",
+  "terrapaver.island.section.water_sky": "水系、天景与连接",
+  "terrapaver.island.section.ruin_source": "遗迹与建筑来源",
+  "terrapaver.island.ruin_src.none": "无建筑",
+  "terrapaver.island.ruin_src.vanilla": "原版群系遗迹",
+  "terrapaver.island.ruin_src.custom": "工匠精致建筑",
+  "terrapaver.island.opt.bridges_hint": "岛屿连接天桥（需浮空群岛或梯田形态）",
+
   "terrapaver.log.header": "[TerraPaver] 最近 %d 条诊断日志：",
   "terrapaver.log.dumped": "[TerraPaver] 完整诊断报告已导出至：%s"
 }

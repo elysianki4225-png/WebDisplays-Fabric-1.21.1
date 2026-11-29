@@ -57,6 +57,7 @@ object SkyIslandGenerator {
         val anchorTop: BlockPos,
         val maxFootprint: Int,
         val padMaterial: BlockState,
+        val subMaterial: BlockState,
         val baseRock: BlockState
     )
 
@@ -596,6 +597,7 @@ object SkyIslandGenerator {
             anchorTop = base,
             maxFootprint = (radius * 1.35).roundToInt().coerceIn(7, 28),
             padMaterial = prof.topBlock,
+            subMaterial = prof.subBlock,
             baseRock = prof.deepBlock
         )
     }

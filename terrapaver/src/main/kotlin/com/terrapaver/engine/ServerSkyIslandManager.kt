@@ -8,6 +8,8 @@ import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Holder
 import net.minecraft.core.QuartPos
+import net.minecraft.core.registries.BuiltInRegistries
+import net.minecraft.core.registries.Registries
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
@@ -23,6 +25,7 @@ import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.biome.BiomeResolver
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.Rotation
+import net.minecraft.world.level.block.entity.JigsawBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.ChunkAccess
 import net.minecraft.world.level.chunk.status.ChunkStatus
@@ -36,6 +39,7 @@ import java.util.concurrent.CompletableFuture
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 object ServerSkyIslandManager {
     private data class QuartBackup(
@@ -529,7 +533,8 @@ object ServerSkyIslandManager {
                     val p = rl.path
                     wantedTags.any { tok -> p.contains(tok) } &&
                         !p.contains("bridge") && !p.contains("street") && !p.contains("road") &&
-                        !p.contains("terminator") && !p.contains("zombie")
+                        !p.contains("terminator") && !p.contains("zombie") &&
+                        !p.contains("connector") && !p.contains("meeting_point") && !p.contains("decor")
                 }
                 .limit(240)
                 .toList()
@@ -546,7 +551,7 @@ object ServerSkyIslandManager {
         for (rl in shuffled) {
             val tpl = mgr.get(rl).orElse(null) ?: continue
             val sz = tpl.getSize(rot)
-            if (sz.x in 3..site.maxFootprint && sz.z in 3..site.maxFootprint && sz.y in 2..22) {
+            if (sz.x in 4..site.maxFootprint && sz.z in 4..site.maxFootprint && sz.y in 3..22) {
                 chosenId = rl
                 chosenTemplate = tpl
                 break
@@ -561,24 +566,83 @@ object ServerSkyIslandManager {
         val size = chosenTemplate.getSize(rot)
         val startX = site.anchorTop.x - size.x / 2
         val startZ = site.anchorTop.z - size.z / 2
-        val startY = site.anchorTop.y + 1
+
+        // Sample actual island surface elevations across footprint and use median so ruin settles organically
+        val footprintHeights = ArrayList<Int>(size.x * size.z)
+        for (dx in 0 until size.x) {
+            for (dz in 0 until size.z) {
+                val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(startX + dx, startZ + dz)]
+                if (env != null) footprintHeights.add(env.maxY)
+            }
+        }
+        val medianGroundY = if (footprintHeights.isNotEmpty()) {
+            footprintHeights.sort()
+            footprintHeights[footprintHeights.size / 2]
+        } else {
+            site.anchorTop.y
+        }
+
+        val pathStr = chosenId.path
+        val isBuriedArchetype = pathStr.contains("trail_ruins") || pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
+        val startY = if (isBuriedArchetype) medianGroundY else medianGroundY + 1
         val originPos = BlockPos(startX, startY, startZ)
 
-        // Sculpt solid natural foundation pad under the vanilla ruin so no corner floats in mid-air
-        for (dx in -1..size.x) {
-            for (dz in -1..size.z) {
+        // Organic tapered foundation & slope-blended apron around the ruin (no harsh square brick shelf!)
+        val apronMargin = 3
+        for (dx in -apronMargin until size.x + apronMargin) {
+            for (dz in -apronMargin until size.z + apronMargin) {
                 val wx = startX + dx
                 val wz = startZ + dz
-                val surfaceY = site.anchorTop.y
-                for (dy in 0..4) {
-                    val fp = BlockPos(wx, surfaceY - dy, wz)
-                    val cur = level.getBlockState(fp)
-                    job.blockBackups.putIfAbsent(fp.asLong(), cur)
-                    level.setBlock(fp, if (dy == 0) site.padMaterial else site.baseRock, 2)
+                val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(wx, wz)] ?: continue
+                val ox = when {
+                    dx < 0 -> -dx
+                    dx >= size.x -> dx - size.x + 1
+                    else -> 0
                 }
-                // Clear space above pad before placing
-                for (cy in 1..min(22, size.y + 2)) {
-                    val ap = BlockPos(wx, surfaceY + cy, wz)
+                val oz = when {
+                    dz < 0 -> -dz
+                    dz >= size.z -> dz - size.z + 1
+                    else -> 0
+                }
+                val edgeDist = hypot(ox.toDouble(), oz.toDouble())
+                if (edgeDist > 3.2) continue
+
+                val foundationTargetY = startY - 1
+                val localNaturalY = env.maxY
+                val blendT = (edgeDist / 3.2).coerceIn(0.0, 1.0)
+                val targetTopY = if (edgeDist <= 0.01) {
+                    foundationTargetY
+                } else {
+                    // Smoothly ramp between foundation level and surrounding island terrain height
+                    (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt()
+                }.coerceIn(env.minY + 1, job.level.maxBuildHeight - size.y - 2)
+
+                // Fill gently down to meet existing solid island core (never bursting out the underside)
+                val fillFloorY = max(env.minY + 1, targetTopY - 8)
+                for (wy in targetTopY downTo fillFloorY) {
+                    val fp = BlockPos(wx, wy, wz)
+                    val cur = level.getBlockState(fp)
+                    if (wy < targetTopY - 1 && !cur.isAir && cur.fluidState.isEmpty) break
+                    val depth = targetTopY - wy
+                    val mat = when {
+                        depth == 0 -> site.padMaterial
+                        depth <= 2 -> site.subMaterial
+                        else -> site.baseRock
+                    }
+                    if (cur != mat) {
+                        job.blockBackups.putIfAbsent(fp.asLong(), cur)
+                        level.setBlock(fp, mat, 2)
+                    }
+                }
+
+                // Clear protruding terrain cleanly inside the footprint and softly taper the outer rim
+                val clearCeiling = if (edgeDist <= 0.01) {
+                    startY + size.y + 1
+                } else {
+                    targetTopY + max(2, (size.y * (1.0 - blendT)).roundToInt())
+                }
+                for (cy in (targetTopY + 1)..min(job.level.maxBuildHeight - 2, clearCeiling)) {
+                    val ap = BlockPos(wx, cy, wz)
                     val cur = level.getBlockState(ap)
                     if (!cur.isAir) {
                         job.blockBackups.putIfAbsent(ap.asLong(), cur)
@@ -589,11 +653,11 @@ object ServerSkyIslandManager {
         }
 
         // Snapshot exact volume before StructureTemplate places blocks
-        val before = HashMap<Long, BlockState>(size.x * size.y * size.z + 32)
+        val before = HashMap<Long, BlockState>((size.x + 2) * (size.y + 2) * (size.z + 2) + 32)
         val mut = BlockPos.MutableBlockPos()
-        for (dx in 0 until size.x) {
-            for (dy in 0 until size.y) {
-                for (dz in 0 until size.z) {
+        for (dx in -1..size.x) {
+            for (dy in -1..size.y) {
+                for (dz in -1..size.z) {
                     mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
                     before[mut.asLong()] = level.getBlockState(mut)
                 }
@@ -613,16 +677,61 @@ object ServerSkyIslandManager {
         }
 
         if (ok) {
+            // Strip ALL jigsaw / structure / void / barrier blocks so technical blocks NEVER appear in-world!
+            var strippedCount = 0
+            for (dx in -1..size.x) {
+                for (dy in -1..size.y) {
+                    for (dz in -1..size.z) {
+                        mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
+                        val st = level.getBlockState(mut)
+                        if (st.`is`(Blocks.JIGSAW)) {
+                            val replacement = resolveJigsawReplacement(level, mut, startY, site.padMaterial)
+                            level.removeBlockEntity(mut)
+                            level.setBlock(mut, replacement, 2)
+                            strippedCount++
+                        } else if (st.`is`(Blocks.STRUCTURE_BLOCK) || st.`is`(Blocks.STRUCTURE_VOID) || st.`is`(Blocks.BARRIER)) {
+                            level.removeBlockEntity(mut)
+                            level.setBlock(mut, Blocks.AIR.defaultBlockState(), 2)
+                            strippedCount++
+                        }
+                    }
+                }
+            }
+
             for ((posLong, oldState) in before) {
                 val pos = BlockPos.of(posLong)
                 if (level.getBlockState(pos) != oldState) {
                     job.blockBackups.putIfAbsent(posLong, oldState)
                 }
             }
-            TerraPaverLog.info("VanillaRuin", "Placed vanilla ruin $chosenId (${size.x}x${size.y}x${size.z}) at $originPos")
+            TerraPaverLog.info(
+                "VanillaRuin",
+                "Placed vanilla ruin $chosenId (${size.x}x${size.y}x${size.z}) at $originPos (strippedTech=$strippedCount)"
+            )
             return chosenId.toString()
         }
         return null
+    }
+
+    private fun resolveJigsawReplacement(
+        level: ServerLevel,
+        pos: BlockPos,
+        startY: Int,
+        padMaterial: BlockState
+    ): BlockState {
+        val be = level.getBlockEntity(pos) as? JigsawBlockEntity
+        val rawFinal = be?.finalState?.trim().orEmpty()
+        if (rawFinal.isNotEmpty() && rawFinal != "minecraft:empty" && rawFinal != "empty") {
+            val blockIdStr = rawFinal.substringBefore('[').trim()
+            val rl = ResourceLocation.tryParse(blockIdStr)
+            if (rl != null) {
+                val b = BuiltInRegistries.BLOCK.getOptional(rl).orElse(null)
+                if (b != null && b != Blocks.JIGSAW && b != Blocks.STRUCTURE_BLOCK && b != Blocks.STRUCTURE_VOID && b != Blocks.BARRIER) {
+                    return b.defaultBlockState()
+                }
+            }
+        }
+        return if (pos.y < startY) padMaterial else Blocks.AIR.defaultBlockState()
     }
 
     private fun buildRuinSearchTokens(biomePath: String, mode: SkyVanillaRuinMode): List<String> {

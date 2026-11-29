@@ -544,7 +544,9 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         var y = yStart
         val cardW = contentW - 8
 
-        y = drawSectionCard(g, contentX, y, cardW, 138, I18n.get("terrapaver.biome.sec.shape"), t) { cx, cy, cw ->
+        val isChunkGrid = cfg.shape == BiomeShape.CHUNK_GRID
+        val shapeCardH = if (isChunkGrid) 114 else 172
+        y = drawSectionCard(g, contentX, y, cardW, shapeCardH, I18n.get("terrapaver.biome.sec.shape"), t) { cx, cy, cw ->
             drawSegmentedEnum(
                 g, mouseX, mouseY, cx, cy, cw, 26,
                 BiomeShape.entries.toTypedArray(), cfg.shape,
@@ -554,32 +556,53 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                 save()
             }
 
-            val presets = intArrayOf(8, 16, 32, 64, 128, 256)
-            val gap = 6
-            val pw = (cw - gap * (presets.size - 1)) / presets.size
-            for (i in presets.indices) {
-                val pVal = presets[i]
-                val px = cx + i * (pw + gap)
-                val py = cy + 33
-                val sel = cfg.radius == pVal
-                val hov = mouseX in px..(px + pw) && mouseY in py..(py + 21)
-                M3Draw.fillRoundedRect(g, px, py, pw, 21, 10, if (sel) t.secondaryContainer else if (hov) t.surfaceHigh else t.surfaceLow)
-                if (!sel) M3Draw.strokeRoundedRect(g, px, py, pw, 21, 10, M3Theme.withAlpha(t.outlineVariant, 150), 0.85f)
-                val txt = "${pVal}m"
-                g.drawString(font, txt, px + (pw - font.width(txt)) / 2, py + 7, if (sel) t.onSecondaryContainer else t.onSurface, false)
-                registerClick(px, py, pw, 21) {
-                    cfg.radius = pVal
+            if (isChunkGrid) {
+                val chunkSide = cfg.chunkRadius * 2 + 1
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 36, cw,
+                    I18n.get("terrapaver.biome.cfg.chunk_grid"),
+                    I18n.get("terrapaver.biome.fmt.chunks", chunkSide, chunkSide),
+                    0, 7, { cfg.chunkRadius }, t
+                ) {
+                    cfg.chunkRadius = it
                     save()
                 }
-            }
+            } else {
+                val presets = intArrayOf(8, 16, 32, 64, 128, 256)
+                val gap = 6
+                val pw = (cw - gap * (presets.size - 1)) / presets.size
+                for (i in presets.indices) {
+                    val pVal = presets[i]
+                    val px = cx + i * (pw + gap)
+                    val py = cy + 33
+                    val sel = cfg.radius == pVal
+                    val hov = mouseX in px..(px + pw) && mouseY in py..(py + 21)
+                    M3Draw.fillRoundedRect(g, px, py, pw, 21, 10, if (sel) t.secondaryContainer else if (hov) t.surfaceHigh else t.surfaceLow)
+                    if (!sel) M3Draw.strokeRoundedRect(g, px, py, pw, 21, 10, M3Theme.withAlpha(t.outlineVariant, 150), 0.85f)
+                    val txt = "${pVal}m"
+                    g.drawString(font, txt, px + (pw - font.width(txt)) / 2, py + 7, if (sel) t.onSecondaryContainer else t.onSurface, false)
+                    registerClick(px, py, pw, 21) {
+                        cfg.radius = pVal
+                        save()
+                    }
+                }
 
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 61, cw,
-                I18n.get("terrapaver.biome.cfg.radius"), "${cfg.radius} m",
-                2, 256, { cfg.radius }, t
-            ) {
-                cfg.radius = it
-                save()
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 61, cw,
+                    I18n.get("terrapaver.biome.cfg.radius"), "${cfg.radius} m",
+                    2, 256, { cfg.radius }, t
+                ) {
+                    cfg.radius = it
+                    save()
+                }
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 96, cw,
+                    I18n.get("terrapaver.biome.cfg.feather"), "${cfg.edgeFeather} m",
+                    0, 32, { cfg.edgeFeather }, t
+                ) {
+                    cfg.edgeFeather = it
+                    save()
+                }
             }
         }
 
@@ -629,7 +652,9 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             }
         }
 
-        y = drawSectionCard(g, contentX, y, cardW, 138, I18n.get("terrapaver.biome.sec.split"), t) { cx, cy, cw ->
+        val isMultiSplit = cfg.splitMode != BiomeSplitMode.SINGLE
+        val splitCardH = if (isMultiSplit) 138 else 70
+        y = drawSectionCard(g, contentX, y, cardW, splitCardH, I18n.get("terrapaver.biome.sec.split"), t) { cx, cy, cw ->
             drawSegmentedEnum(
                 g, mouseX, mouseY, cx, cy, cw, 26,
                 BiomeSplitMode.entries.toTypedArray(), cfg.splitMode,
@@ -639,62 +664,43 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                 save()
             }
 
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 34, cw,
-                I18n.get("terrapaver.biome.cfg.patch_scale"), "${cfg.splitPatchScale} m",
-                4, 64, { cfg.splitPatchScale }, t
-            ) {
-                cfg.splitPatchScale = it
-                save()
-            }
+            if (isMultiSplit) {
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 34, cw,
+                    I18n.get("terrapaver.biome.cfg.patch_scale"), "${cfg.splitPatchScale} m",
+                    4, 64, { cfg.splitPatchScale }, t
+                ) {
+                    cfg.splitPatchScale = it
+                    save()
+                }
 
-            val swapLbl = I18n.get("terrapaver.biome.btn.swap")
-            val swapW = max(72, font.width(swapLbl) + 18)
-            val chipsW = cw - swapW - 8
-            val nChips = cfg.splitPalette.size.coerceAtLeast(1)
-            val gap = 5
-            val cwEach = (chipsW - gap * (nChips - 1)) / nChips
-            for (i in cfg.splitPalette.indices) {
-                val bid = cfg.splitPalette[i]
-                val bx = cx + i * (cwEach + gap)
-                val by = cy + 70
-                M3Draw.fillRoundedRect(g, bx, by, cwEach, 22, 11, t.surfaceLow)
-                M3Draw.strokeRoundedRect(g, bx, by, cwEach, 22, 11, M3Theme.withAlpha(t.outlineVariant, 160), 0.85f)
-                val txt = M3Draw.fitText(font, "${formatBiomeName(bid)} ×", cwEach - 8)
-                g.drawString(font, txt, bx + 5, by + 7, t.onSurface, false)
-                registerClick(bx, by, cwEach, 22) {
-                    if (cfg.splitPalette.size > 1) {
-                        cfg.splitPalette.removeAt(i)
-                        save()
+                val swapLbl = I18n.get("terrapaver.biome.btn.swap")
+                val swapW = max(72, font.width(swapLbl) + 18)
+                val chipsW = cw - swapW - 8
+                val nChips = cfg.splitPalette.size.coerceAtLeast(1)
+                val gap = 5
+                val cwEach = (chipsW - gap * (nChips - 1)) / nChips
+                for (i in cfg.splitPalette.indices) {
+                    val bid = cfg.splitPalette[i]
+                    val bx = cx + i * (cwEach + gap)
+                    val by = cy + 70
+                    M3Draw.fillRoundedRect(g, bx, by, cwEach, 22, 11, t.surfaceLow)
+                    M3Draw.strokeRoundedRect(g, bx, by, cwEach, 22, 11, M3Theme.withAlpha(t.outlineVariant, 160), 0.85f)
+                    val txt = M3Draw.fitText(font, "${formatBiomeName(bid)} ×", cwEach - 8)
+                    g.drawString(font, txt, bx + 5, by + 7, t.onSurface, false)
+                    registerClick(bx, by, cwEach, 22) {
+                        if (cfg.splitPalette.size > 1) {
+                            cfg.splitPalette.removeAt(i)
+                            save()
+                        }
                     }
                 }
-            }
-            drawActionButton(g, mouseX, mouseY, cx + chipsW + 8, cy + 70, swapW, 22, swapLbl, ButtonStyle.TONAL, t) {
-                val tmp = cfg.targetBiome
-                cfg.targetBiome = cfg.secondaryBiome
-                cfg.secondaryBiome = tmp
-                save()
-            }
-        }
-
-        y = drawSectionCard(g, contentX, y, cardW, 110, I18n.get("terrapaver.biome.sec.chunks_feather"), t) { cx, cy, cw ->
-            val chunkSide = cfg.chunkRadius * 2 + 1
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy, cw,
-                I18n.get("terrapaver.biome.cfg.chunk_grid"),
-                I18n.get("terrapaver.biome.fmt.chunks", chunkSide, chunkSide),
-                0, 7, { cfg.chunkRadius }, t
-            ) {
-                cfg.chunkRadius = it
-                save()
-            }
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 36, cw,
-                I18n.get("terrapaver.biome.cfg.feather"), "${cfg.edgeFeather} m",
-                0, 32, { cfg.edgeFeather }, t
-            ) {
-                cfg.edgeFeather = it
-                save()
+                drawActionButton(g, mouseX, mouseY, cx + chipsW + 8, cy + 70, swapW, 22, swapLbl, ButtonStyle.TONAL, t) {
+                    val tmp = cfg.targetBiome
+                    cfg.targetBiome = cfg.secondaryBiome
+                    cfg.secondaryBiome = tmp
+                    save()
+                }
             }
         }
 
@@ -748,7 +754,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         }
 
         val (dimMinY, dimMaxY) = activeDimBounds()
-        y = drawSectionCard(g, contentX, y, cardW, 182, I18n.get("terrapaver.biome.sec.vertical"), t) { cx, cy, cw ->
+        val vertCardH = if (cfg.verticalMode == BiomeVerticalMode.FULL_COLUMN) 70 else 142
+        y = drawSectionCard(g, contentX, y, cardW, vertCardH, I18n.get("terrapaver.biome.sec.vertical"), t) { cx, cy, cw ->
             drawSegmentedEnum(
                 g, mouseX, mouseY, cx, cy, cw, 26,
                 BiomeVerticalMode.entries.toTypedArray(), cfg.verticalMode,
@@ -758,57 +765,63 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                 save()
             }
 
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 34, cw,
-                I18n.get("terrapaver.biome.cfg.surf_down"), "${cfg.surfaceDepthDown} m",
-                0, 128, { cfg.surfaceDepthDown }, t
-            ) {
-                cfg.surfaceDepthDown = it
-                save()
-            }
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 68, cw,
-                I18n.get("terrapaver.biome.cfg.surf_up"), "${cfg.surfaceHeightUp} m",
-                4, 256, { cfg.surfaceHeightUp }, t
-            ) {
-                cfg.surfaceHeightUp = it
-                save()
-            }
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy + 102, cw,
-                I18n.get("terrapaver.biome.cfg.min_y"), "Y = ${cfg.customMinY}",
-                dimMinY, dimMaxY, { cfg.customMinY.coerceIn(dimMinY, dimMaxY) }, t
-            ) {
-                cfg.customMinY = it
-                if (cfg.customMinY > cfg.customMaxY) cfg.customMaxY = cfg.customMinY
-                save()
+            if (cfg.verticalMode == BiomeVerticalMode.SURFACE_ONLY) {
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 34, cw,
+                    I18n.get("terrapaver.biome.cfg.surf_down"), "${cfg.surfaceDepthDown} m",
+                    0, 128, { cfg.surfaceDepthDown }, t
+                ) {
+                    cfg.surfaceDepthDown = it
+                    save()
+                }
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 68, cw,
+                    I18n.get("terrapaver.biome.cfg.surf_up"), "${cfg.surfaceHeightUp} m",
+                    4, 256, { cfg.surfaceHeightUp }, t
+                ) {
+                    cfg.surfaceHeightUp = it
+                    save()
+                }
+            } else if (cfg.verticalMode == BiomeVerticalMode.CUSTOM_Y) {
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 34, cw,
+                    I18n.get("terrapaver.biome.cfg.min_y"), "Y = ${cfg.customMinY}",
+                    dimMinY, dimMaxY, { cfg.customMinY.coerceIn(dimMinY, dimMaxY) }, t
+                ) {
+                    cfg.customMinY = it
+                    if (cfg.customMinY > cfg.customMaxY) cfg.customMaxY = cfg.customMinY
+                    save()
+                }
+                drawSliderRow(
+                    g, mouseX, mouseY, cx, cy + 68, cw,
+                    I18n.get("terrapaver.biome.cfg.max_y"), "Y = ${cfg.customMaxY}",
+                    dimMinY, dimMaxY, { cfg.customMaxY.coerceIn(dimMinY, dimMaxY) }, t
+                ) {
+                    cfg.customMaxY = it
+                    if (cfg.customMaxY < cfg.customMinY) cfg.customMinY = cfg.customMaxY
+                    save()
+                }
             }
         }
 
-        y = drawSectionCard(g, contentX, y, cardW, 148, I18n.get("terrapaver.biome.sec.filter"), t) { cx, cy, cw ->
-            drawSliderRow(
-                g, mouseX, mouseY, cx, cy, cw,
-                I18n.get("terrapaver.biome.cfg.max_y"), "Y = ${cfg.customMaxY}",
-                dimMinY, dimMaxY, { cfg.customMaxY.coerceIn(dimMinY, dimMaxY) }, t
-            ) {
-                cfg.customMaxY = it
-                if (cfg.customMaxY < cfg.customMinY) cfg.customMinY = cfg.customMaxY
-                save()
-            }
-            drawSwitchRow(g, mouseX, mouseY, cx, cy + 36, cw, I18n.get("terrapaver.biome.cfg.preserve_water"), cfg.preserveRiversAndOceans, t) {
+        val filterCardH = if (cfg.filterSourceBiome) 128 else 98
+        y = drawSectionCard(g, contentX, y, cardW, filterCardH, I18n.get("terrapaver.biome.sec.filter"), t) { cx, cy, cw ->
+            drawSwitchRow(g, mouseX, mouseY, cx, cy, cw, I18n.get("terrapaver.biome.cfg.preserve_water"), cfg.preserveRiversAndOceans, t) {
                 cfg.preserveRiversAndOceans = it
                 save()
             }
-            drawSwitchRow(g, mouseX, mouseY, cx, cy + 64, cw, I18n.get("terrapaver.biome.cfg.filter_source"), cfg.filterSourceBiome, t) {
+            drawSwitchRow(g, mouseX, mouseY, cx, cy + 28, cw, I18n.get("terrapaver.biome.cfg.filter_source"), cfg.filterSourceBiome, t) {
                 cfg.filterSourceBiome = it
                 save()
             }
-            drawActionButton(
-                g, mouseX, mouseY, cx, cy + 94, cw, 23,
-                I18n.get("terrapaver.biome.btn.pick_filter", formatBiomeName(cfg.sourceBiomeFilter)),
-                ButtonStyle.OUTLINED, t
-            ) {
-                pickStandingBiome(asFilter = true)
+            if (cfg.filterSourceBiome) {
+                drawActionButton(
+                    g, mouseX, mouseY, cx, cy + 58, cw, 23,
+                    I18n.get("terrapaver.biome.btn.pick_filter", formatBiomeName(cfg.sourceBiomeFilter)),
+                    ButtonStyle.OUTLINED, t
+                ) {
+                    pickStandingBiome(asFilter = true)
+                }
             }
         }
 
