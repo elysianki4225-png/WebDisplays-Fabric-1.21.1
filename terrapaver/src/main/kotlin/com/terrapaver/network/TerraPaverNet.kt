@@ -2,8 +2,10 @@ package com.terrapaver.network
 
 import com.terrapaver.config.BiomeConfig
 import com.terrapaver.config.PavingConfig
+import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.engine.ServerBiomeManager
 import com.terrapaver.engine.ServerPavingManager
+import com.terrapaver.engine.ServerSkyIslandManager
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking
@@ -25,6 +27,9 @@ object TerraPaverNet {
     const val BIOME_ACTION_UNDO = 0
     const val BIOME_ACTION_CLEAR = 1
     const val BIOME_ACTION_CLEAR_LOCKS = 2
+
+    const val ISLAND_ACTION_UNDO = 0
+    const val ISLAND_ACTION_CANCEL = 1
 
     data class C2SStartPave(
         val waypoints: List<BlockPos>,
@@ -102,6 +107,42 @@ object TerraPaverNet {
             val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SAddWaypoint> = StreamCodec.of(
                 { buf, p -> buf.writeBlockPos(p.pos) },
                 { buf -> C2SAddWaypoint(buf.readBlockPos()) }
+            )
+        }
+    }
+
+    data class C2SSurveyorClick(
+        val pos: BlockPos,
+        val isAir: Boolean,
+        val configJson: String
+    ) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSurveyorClick>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "surveyor_click")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSurveyorClick> = StreamCodec.of(
+                { buf, p ->
+                    buf.writeBlockPos(p.pos)
+                    buf.writeBoolean(p.isAir)
+                    buf.writeUtf(p.configJson, 32767)
+                },
+                { buf -> C2SSurveyorClick(buf.readBlockPos(), buf.readBoolean(), buf.readUtf(32767)) }
+            )
+        }
+    }
+
+    data class C2SSyncPavingConfig(val configJson: String) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSyncPavingConfig>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "sync_paving_config")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSyncPavingConfig> = StreamCodec.of(
+                { buf, p -> buf.writeUtf(p.configJson, 32767) },
+                { buf -> C2SSyncPavingConfig(buf.readUtf(32767)) }
             )
         }
     }
@@ -381,6 +422,94 @@ object TerraPaverNet {
         }
     }
 
+    data class C2SSpawnSkyIsland(
+        val pos: BlockPos,
+        val configJson: String
+    ) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSpawnSkyIsland>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "spawn_sky_island")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSpawnSkyIsland> = StreamCodec.of(
+                { buf, p ->
+                    buf.writeVarInt(p.pos.x)
+                    buf.writeVarInt(p.pos.y)
+                    buf.writeVarInt(p.pos.z)
+                    buf.writeUtf(p.configJson, 32767)
+                },
+                { buf ->
+                    val x = buf.readVarInt()
+                    val y = buf.readVarInt()
+                    val z = buf.readVarInt()
+                    C2SSpawnSkyIsland(BlockPos(x, y, z), buf.readUtf(32767))
+                }
+            )
+        }
+    }
+
+    data class C2SSkyIslandControl(val action: Int) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSkyIslandControl>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "sky_island_control")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSkyIslandControl> = StreamCodec.of(
+                { buf, p -> buf.writeVarInt(p.action) },
+                { buf -> C2SSkyIslandControl(buf.readVarInt()) }
+            )
+        }
+    }
+
+    data class S2CSkyIslandStatus(
+        val active: Boolean,
+        val phase: Int,
+        val progress: Float,
+        val placedBlocks: Int,
+        val totalBlocks: Int,
+        val biomeId: String,
+        val isolatedChunks: Int,
+        val canUndo: Boolean
+    ) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            const val PHASE_IDLE = 0
+            const val PHASE_BUILDING = 1
+            const val PHASE_DONE = 2
+
+            val TYPE = CustomPacketPayload.Type<S2CSkyIslandStatus>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "sky_island_status")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, S2CSkyIslandStatus> = StreamCodec.of(
+                { buf, p ->
+                    buf.writeBoolean(p.active)
+                    buf.writeVarInt(p.phase)
+                    buf.writeFloat(p.progress)
+                    buf.writeVarInt(p.placedBlocks)
+                    buf.writeVarInt(p.totalBlocks)
+                    buf.writeUtf(p.biomeId, 256)
+                    buf.writeVarInt(p.isolatedChunks)
+                    buf.writeBoolean(p.canUndo)
+                },
+                { buf ->
+                    S2CSkyIslandStatus(
+                        buf.readBoolean(),
+                        buf.readVarInt(),
+                        buf.readFloat(),
+                        buf.readVarInt(),
+                        buf.readVarInt(),
+                        buf.readUtf(256),
+                        buf.readVarInt(),
+                        buf.readBoolean()
+                    )
+                }
+            )
+        }
+    }
+
     private var payloadsRegistered = false
 
     fun registerPayloadsAndServerReceivers() {
@@ -390,15 +519,20 @@ object TerraPaverNet {
             PayloadTypeRegistry.playC2S().register(C2SPreviewRoute.TYPE, C2SPreviewRoute.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SControlPave.TYPE, C2SControlPave.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SAddWaypoint.TYPE, C2SAddWaypoint.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSurveyorClick.TYPE, C2SSurveyorClick.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSyncPavingConfig.TYPE, C2SSyncPavingConfig.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SApplyBiomeBrush.TYPE, C2SApplyBiomeBrush.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SSelectBiomePoint.TYPE, C2SSelectBiomePoint.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SBiomeControl.TYPE, C2SBiomeControl.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSpawnSkyIsland.TYPE, C2SSpawnSkyIsland.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSkyIslandControl.TYPE, C2SSkyIslandControl.CODEC)
 
             PayloadTypeRegistry.playS2C().register(S2CPavingStatus.TYPE, S2CPavingStatus.CODEC)
             PayloadTypeRegistry.playS2C().register(S2CSyncSelection.TYPE, S2CSyncSelection.CODEC)
             PayloadTypeRegistry.playS2C().register(S2CRoutePreview.TYPE, S2CRoutePreview.CODEC)
             PayloadTypeRegistry.playS2C().register(S2CBiomeState.TYPE, S2CBiomeState.CODEC)
             PayloadTypeRegistry.playS2C().register(S2CBiomeCatalog.TYPE, S2CBiomeCatalog.CODEC)
+            PayloadTypeRegistry.playS2C().register(S2CSkyIslandStatus.TYPE, S2CSkyIslandStatus.CODEC)
         }
 
         ServerPlayNetworking.registerGlobalReceiver(C2SStartPave.TYPE) { payload, ctx ->
@@ -426,6 +560,7 @@ object TerraPaverNet {
                     ACTION_UNDO -> ServerPavingManager.undoLast(player)
                     ACTION_POP_WAYPOINT -> ServerPavingManager.popWaypoint(player)
                     ACTION_CLEAR_SELECTION -> ServerPavingManager.clearSelection(player)
+                    ACTION_START_SELECTED -> ServerPavingManager.startSelectedJob(player)
                 }
             }
         }
@@ -434,6 +569,26 @@ object TerraPaverNet {
             val player = ctx.player()
             ctx.server().execute {
                 ServerPavingManager.addWaypoint(player, payload.pos)
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSurveyorClick.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                val cfg = PavingConfig.fromJson(payload.configJson)
+                ServerPavingManager.updatePlayerConfig(player, cfg)
+                if (payload.isAir) {
+                    ServerPavingManager.handleSurveyorAirClick(player)
+                } else {
+                    ServerPavingManager.handleSurveyorClick(player, payload.pos)
+                }
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSyncPavingConfig.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                ServerPavingManager.updatePlayerConfig(player, PavingConfig.fromJson(payload.configJson))
             }
         }
 
@@ -463,6 +618,24 @@ object TerraPaverNet {
                 }
             }
         }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSpawnSkyIsland.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                val cfg = SkyIslandConfig.fromJson(payload.configJson)
+                ServerSkyIslandManager.startBuild(player, payload.pos, cfg)
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSkyIslandControl.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                when (payload.action) {
+                    ISLAND_ACTION_UNDO -> ServerSkyIslandManager.undoLast(player)
+                    ISLAND_ACTION_CANCEL -> ServerSkyIslandManager.cancelBuild(player)
+                }
+            }
+        }
     }
 
     fun registerClientReceivers(
@@ -470,7 +643,8 @@ object TerraPaverNet {
         onSelection: (S2CSyncSelection) -> Unit,
         onPreview: (S2CRoutePreview) -> Unit,
         onBiomeState: (S2CBiomeState) -> Unit,
-        onBiomeCatalog: (S2CBiomeCatalog) -> Unit
+        onBiomeCatalog: (S2CBiomeCatalog) -> Unit,
+        onSkyIslandStatus: (S2CSkyIslandStatus) -> Unit
     ) {
         ClientPlayNetworking.registerGlobalReceiver(S2CPavingStatus.TYPE) { payload, ctx ->
             ctx.client().execute { onStatus(payload) }
@@ -486,6 +660,9 @@ object TerraPaverNet {
         }
         ClientPlayNetworking.registerGlobalReceiver(S2CBiomeCatalog.TYPE) { payload, ctx ->
             ctx.client().execute { onBiomeCatalog(payload) }
+        }
+        ClientPlayNetworking.registerGlobalReceiver(S2CSkyIslandStatus.TYPE) { payload, ctx ->
+            ctx.client().execute { onSkyIslandStatus(payload) }
         }
     }
 

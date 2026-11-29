@@ -62,14 +62,21 @@ object BiomeHudOverlay {
         }
 
         val overwriteSuffix = if (!cfg.overwriteExisting) " · ${I18n.get("terrapaver.biome.hud.no_overwrite")}" else ""
+        val undoTag = if (ClientBiomeState.canUndo) " · ${I18n.get("terrapaver.hud.undo_ready")}" else ""
 
-        val line1 = "$targetName$splitSuffix$overwriteSuffix"
+        val line1 = "$targetName$splitSuffix$overwriteSuffix$undoTag"
         val line2 = "$shapeInfo · $dimBadge · ${I18n.get("terrapaver.biome.hud.standing", standingName)} · [B]"
 
         val cardW = (maxOf(font.width(line1), font.width(line2)) + 38).coerceIn(190, screenW - 24)
         val cardH = 34
         val x = (screenW - cardW) / 2
-        val y = if (ClientPavingState.shouldShowHud()) 60 else 10
+        val holdingPaverIdle = !ClientPavingState.shouldShowHud() &&
+            (player.mainHandItem.`is`(TerraPaverMod.PAVING_SURVEYOR) || player.offhandItem.`is`(TerraPaverMod.PAVING_SURVEYOR))
+        val y = when {
+            ClientPavingState.shouldShowHud() -> 60
+            holdingPaverIdle -> 50
+            else -> 10
+        }
 
         M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 14, 3)
         M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 14, theme.surface)

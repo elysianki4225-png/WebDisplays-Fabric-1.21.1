@@ -70,8 +70,8 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
     override fun init() {
         super.init()
-        winW = min(640, width - 16).coerceAtLeast(min(340, width - 8))
-        winH = min(410, height - 14).coerceAtLeast(min(220, height - 8))
+        winW = min(660, width - 20).coerceAtLeast(min(360, width - 8))
+        winH = min(424, height - 18).coerceAtLeast(min(260, height - 8))
         winX = (width - winW) / 2
         winY = (height - winH) / 2
     }
@@ -80,17 +80,19 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
     private fun save() {
         PavingConfig.saveClient(cfg)
-        if (ClientPavingState.hasEnoughWaypoints() && ClientPavingState.status?.active != true) {
-            TerraPaverNet.sendToServer(
-                TerraPaverNet.C2SPreviewRoute(ClientPavingState.waypoints.toList(), cfg.toJson())
-            )
+        if (Minecraft.getInstance().connection != null) {
+            TerraPaverNet.sendToServer(TerraPaverNet.C2SSyncPavingConfig(cfg.toJson()))
+            if (ClientPavingState.hasEnoughWaypoints() && ClientPavingState.status?.active != true) {
+                TerraPaverNet.sendToServer(
+                    TerraPaverNet.C2SPreviewRoute(ClientPavingState.waypoints.toList(), cfg.toJson())
+                )
+            }
         }
     }
 
     private fun theme(): M3Palette = M3Theme.get(cfg.m3SeedTheme)
 
     override fun renderBackground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        // Draw only a clean semi-transparent backdrop behind the M3 sheet; never on top of it.
         g.fill(0, 0, width, height, 0x550B1018)
     }
 
@@ -103,28 +105,28 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         clipTop = 0
         clipBottom = height
 
-        // Main crisp M3 Light Sheet (NO super.render after this, avoiding 1.21.1 gray overlay!)
         M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
         M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, t.outlineVariant)
+        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180))
 
-        val barH = if (winH < 270) 36 else 42
-        val railW = if (winW < 420) 56 else 68
+        val barH = 40
+        val footerH = 44
+        val railW = (winW * 0.13f).roundToInt().coerceIn(70, 84)
 
         renderTopAppBar(g, mouseX, mouseY, barH, t)
-        renderNavigationRail(g, mouseX, mouseY, barH, railW, t)
+        renderNavigationRail(g, mouseX, mouseY, barH, footerH, railW, t)
+        renderFooterBar(g, mouseX, mouseY, footerH, t)
 
-        contentX = winX + railW + 14
+        contentX = winX + railW + 12
         contentY = winY + barH + 8
-        contentW = winW - railW - 24
-        contentH = winH - barH - 16
+        contentW = winW - railW - 22
+        contentH = winH - barH - footerH - 16
 
         val scroll = tabScroll[activeTab]
         val contentMouseY = if (mouseX in contentX..(contentX + contentW) && mouseY in contentY..(contentY + contentH)) {
             mouseY
         } else -10000
 
-        // Scissor-clipped scrollable tab viewport
         g.enableScissor(contentX, contentY, contentX + contentW, contentY + contentH)
         clipTop = contentY
         clipBottom = contentY + contentH
@@ -146,7 +148,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             tabScroll[activeTab] = maxScroll
         }
 
-        // M3 slim scrollbar indicator when content overflows
         if (maxScroll > 0) {
             val trackX = contentX + contentW - 4
             M3Draw.fillRoundedRect(g, trackX, contentY + 2, 4, contentH - 4, 2, t.surfaceHigh)
@@ -157,96 +158,142 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
     }
 
     private fun renderTopAppBar(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, t: M3Palette) {
-        M3Draw.fillRoundedRect(g, winX + 4, winY + 4, winW - 8, barH, 14, t.surfaceLow)
+        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
 
-        val badgeSize = if (barH < 40) 20 else 24
-        val badgeY = winY + 4 + (barH - badgeSize) / 2
-        M3Draw.fillRoundedRect(g, winX + 14, badgeY, badgeSize, badgeSize, 7, t.primaryContainer)
-        M3Draw.fillRoundedRect(g, winX + 19, badgeY + 5, badgeSize - 10, badgeSize - 10, 4, t.primary)
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, t.primary)
 
-        val titleMaxW = winW - 235
+        val closeSize = 24
+        val closeX = winX + winW - closeSize - 12
+        val closeY = winY + (barH - closeSize) / 2
+        val seedAreaW = 78
+        val titleMaxW = closeX - (winX + 32) - seedAreaW - 8
         val titleStr = M3Draw.fitText(font, I18n.get("terrapaver.gui.title"), titleMaxW)
-        if (barH >= 40) {
-            g.drawString(font, titleStr, winX + 44, winY + 11, t.onSurface, false)
-            val subStr = M3Draw.fitText(font, I18n.get("terrapaver.gui.subtitle"), titleMaxW)
-            g.drawString(font, subStr, winX + 44, winY + 23, t.onSurfaceVariant, false)
-        } else {
-            g.drawString(font, titleStr, winX + 40, winY + 14, t.onSurface, false)
-        }
+        g.drawString(font, titleStr, winX + 32, winY + (barH - 8) / 2, t.onSurface, false)
 
-        // 4 M3 Dynamic Color Seed Chips
+        // 4 discreet M3 seed dots
         val seedColors = intArrayOf(0xFF0B57D0.toInt(), 0xFF6750A4.toInt(), 0xFF006A60.toInt(), 0xFF984716.toInt())
-        val doneW = 76
-        val seedStartX = winX + winW - doneW - 96
-        val seedY = winY + 4 + (barH - 14) / 2
+        val seedStartX = closeX - seedAreaW - 4
+        val seedCy = winY + barH / 2
         for (i in seedColors.indices) {
-            val sx = seedStartX + i * 19
+            val sx = seedStartX + i * 18
             if (cfg.m3SeedTheme == i) {
-                M3Draw.fillCircle(g, sx + 7, seedY + 7, 9, t.primaryContainer)
+                M3Draw.fillCircle(g, sx + 7, seedCy, 7, t.primaryContainer)
             }
-            M3Draw.fillCircle(g, sx + 7, seedY + 7, 6, seedColors[i])
-            registerClick(sx, seedY, 15, 15) {
+            M3Draw.fillCircle(g, sx + 7, seedCy, 4, seedColors[i])
+            registerClick(sx, seedCy - 7, 14, 14) {
                 cfg.m3SeedTheme = i
                 save()
             }
         }
 
-        drawPillButton(
-            g, mouseX, mouseY,
-            winX + winW - doneW - 12, winY + 4 + (barH - 22) / 2, doneW, 22,
-            I18n.get("terrapaver.gui.done"),
-            ButtonStyle.FILLED, t, true
-        ) {
+        val closeHov = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
+        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (closeHov) t.surfaceHigh else t.surfaceContainer)
+        g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
+        registerClick(closeX, closeY, closeSize, closeSize) {
             save()
             onClose()
         }
     }
 
-    private fun renderNavigationRail(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, railW: Int, t: M3Palette) {
-        val railX = winX + 8
-        val railY = winY + barH + 8
-        val railH = winH - barH - 16
-        M3Draw.fillRoundedRect(g, railX, railY, railW, railH, 14, t.surfaceLow)
+    private fun renderNavigationRail(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, footerH: Int, railW: Int, t: M3Palette) {
+        val railX = winX + 6
+        val railY = winY + barH + 6
+        val railH = winH - barH - footerH - 12
+        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
 
         val tabs = arrayOf(
-            "terrapaver.tab.overview" to "AI",
-            "terrapaver.tab.road" to "R/T",
-            "terrapaver.tab.tunnel" to "T/B",
-            "terrapaver.tab.engine" to "SYS"
+            "terrapaver.tab.overview",
+            "terrapaver.tab.road",
+            "terrapaver.tab.tunnel",
+            "terrapaver.tab.engine"
         )
 
-        val step = min(56, (railH - 16) / tabs.size).coerceAtLeast(36)
+        var iy = railY + 4
         for (i in tabs.indices) {
-            val iy = railY + 8 + i * step
             val selected = activeTab == i
-            val hovered = mouseX in (railX + 4)..(railX + railW - 4) && mouseY in iy..(iy + step - 4)
+            val pillW = railW - 14
+            val pillH = 34
+            val hovered = mouseX in railX..(railX + pillW) && mouseY in iy..(iy + pillH)
 
-            val pillColor = when {
-                selected -> t.secondaryContainer
-                hovered -> M3Theme.withAlpha(t.onSurface, 18)
+            val bg = when {
+                selected -> t.primaryContainer
+                hovered -> t.surfaceContainer
                 else -> 0x00000000
             }
-            if (pillColor != 0) {
-                M3Draw.fillRoundedRect(g, railX + 6, iy + 2, railW - 12, 20, 10, pillColor)
+            if (bg != 0) {
+                M3Draw.fillRoundedRect(g, railX, iy, pillW, pillH, 10, bg)
+            }
+            if (selected) {
+                M3Draw.fillRoundedRect(g, railX + 2, iy + 8, 3, pillH - 16, 2, t.primary)
             }
 
-            val iconColor = if (selected) t.onSecondaryContainer else t.onSurfaceVariant
-            val badgeW = font.width(tabs[i].second)
-            g.drawString(font, tabs[i].second, railX + (railW - badgeW) / 2, iy + 8, iconColor, false)
-
-            val label = M3Draw.fitText(font, I18n.get(tabs[i].first), railW - 8)
+            val label = M3Draw.fitText(font, I18n.get(tabs[i]), pillW - 12)
             val lw = font.width(label)
             g.drawString(
-                font,
-                label,
-                railX + (railW - lw) / 2,
-                iy + 24,
-                if (selected) t.primary else t.onSurfaceVariant,
+                font, label,
+                railX + (pillW - lw) / 2,
+                iy + (pillH - 8) / 2,
+                if (selected) t.onPrimaryContainer else t.onSurfaceVariant,
                 false
             )
 
-            registerClick(railX + 4, iy, railW - 8, step - 4) {
+            registerClick(railX, iy, pillW, pillH) {
                 activeTab = i
+            }
+            iy += pillH + 5
+        }
+    }
+
+    private fun renderFooterBar(g: GuiGraphics, mouseX: Int, mouseY: Int, footerH: Int, t: M3Palette) {
+        val fy = winY + winH - footerH
+        g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
+
+        val btnY = fy + 9
+        val resetLbl = I18n.get("terrapaver.action.reset")
+        val resetW = (font.width(resetLbl) + 22).coerceIn(76, 120)
+        val resetX = winX + winW - resetW - 14
+
+        drawPillButton(g, mouseX, mouseY, resetX, btnY, resetW, 26, resetLbl, ButtonStyle.OUTLINED, t, true) {
+            val themeKeep = cfg.m3SeedTheme
+            cfg = PavingConfig(m3SeedTheme = themeKeep)
+            save()
+        }
+
+        val st = ClientPavingState.status
+        val isActive = st?.active == true
+        val canStart = ClientPavingState.hasEnoughWaypoints()
+        var bx = winX + 14
+        val maxLeftX = resetX - 8
+
+        if (!isActive) {
+            val startW = min(104, max(72, maxLeftX - bx))
+            if (startW >= 64) {
+                drawPillButton(g, mouseX, mouseY, bx, btnY, startW, 26, I18n.get("terrapaver.action.start"), ButtonStyle.FILLED, t, canStart) {
+                    save()
+                    TerraPaverNet.sendToServer(
+                        TerraPaverNet.C2SStartPave(ClientPavingState.waypoints.toList(), cfg.toJson())
+                    )
+                }
+                bx += startW + 8
+            }
+            if (ClientPavingState.canUndo && bx + 68 <= maxLeftX) {
+                val undoW = min(84, maxLeftX - bx)
+                drawPillButton(g, mouseX, mouseY, bx, btnY, undoW, 26, I18n.get("terrapaver.action.undo"), ButtonStyle.TONAL, t, true) {
+                    TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_UNDO))
+                }
+            }
+        } else {
+            val pauseText = I18n.get(if (st?.paused == true) "terrapaver.action.resume" else "terrapaver.action.pause")
+            val pauseW = min(92, max(68, maxLeftX - bx))
+            drawPillButton(g, mouseX, mouseY, bx, btnY, pauseW, 26, pauseText, ButtonStyle.TONAL, t, true) {
+                TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_TOGGLE_PAUSE))
+            }
+            bx += pauseW + 8
+            if (bx + 68 <= maxLeftX) {
+                val cancelW = min(88, maxLeftX - bx)
+                drawPillButton(g, mouseX, mouseY, bx, btnY, cancelW, 26, I18n.get("terrapaver.action.cancel"), ButtonStyle.DANGER, t, true) {
+                    TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_CANCEL))
+                }
             }
         }
     }
@@ -255,14 +302,15 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         g: GuiGraphics, mouseX: Int, mouseY: Int,
         x: Int, y: Int, w: Int, viewportH: Int, t: M3Palette
     ): Int {
-        val stacked = w < 380
-        val leftW = if (stacked) w else (w * 0.57).toInt()
+        val stacked = w < 390
+        val leftW = if (stacked) w else (w * 0.56).toInt()
         val rightX = if (stacked) x else x + leftW + 10
         val rightW = if (stacked) w else w - leftW - 10
 
         val wps = ClientPavingState.waypoints
-        val card1H = 162
+        val card1H = 128
         M3Draw.drawCard(g, x, y, leftW, card1H, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, x, y, leftW, card1H, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.overview.route_title"), leftW - 24), x + 12, y + 10, t.onSurface, false)
 
         val wpSummary = if (wps.isEmpty()) {
@@ -276,19 +324,19 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
                 I18n.get("terrapaver.overview.wp_multi", wps.size, first.x, first.z, last.x, last.z)
             }
         }
-        g.drawString(font, M3Draw.fitText(font, wpSummary, leftW - 24), x + 12, y + 26, t.onSurfaceVariant, false)
+        g.drawString(font, M3Draw.fitText(font, wpSummary, leftW - 24), x + 12, y + 25, t.onSurfaceVariant, false)
 
         val spanInfo = if (ClientPavingState.hasEnoughWaypoints()) {
             I18n.get("terrapaver.overview.distance_multi", ClientPavingState.totalSpanBlocks(), wps.size - 1)
         } else {
             I18n.get("terrapaver.overview.hint_extend")
         }
-        g.drawString(font, M3Draw.fitText(font, spanInfo, leftW - 24), x + 12, y + 40, t.primary, false)
+        g.drawString(font, M3Draw.fitText(font, spanInfo, leftW - 24), x + 12, y + 39, t.primary, false)
 
         // Row 1: Add Here | Undo Point | Clear
         val b3W = (leftW - 32) / 3
         drawPillButton(
-            g, mouseX, mouseY, x + 12, y + 56, b3W, 20,
+            g, mouseX, mouseY, x + 12, y + 55, b3W, 21,
             I18n.get("terrapaver.action.add_wp"),
             ButtonStyle.TONAL, t, true
         ) {
@@ -296,14 +344,14 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             TerraPaverNet.sendToServer(TerraPaverNet.C2SAddWaypoint(player.blockPosition().below()))
         }
         drawPillButton(
-            g, mouseX, mouseY, x + 16 + b3W, y + 56, b3W, 20,
+            g, mouseX, mouseY, x + 16 + b3W, y + 55, b3W, 21,
             I18n.get("terrapaver.action.pop_wp"),
             ButtonStyle.OUTLINED, t, wps.isNotEmpty()
         ) {
             TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_POP_WAYPOINT))
         }
         drawPillButton(
-            g, mouseX, mouseY, x + 20 + b3W * 2, y + 56, leftW - 32 - b3W * 2, 20,
+            g, mouseX, mouseY, x + 20 + b3W * 2, y + 55, leftW - 32 - b3W * 2, 21,
             I18n.get("terrapaver.action.clear"),
             ButtonStyle.OUTLINED, t, wps.isNotEmpty()
         ) {
@@ -316,7 +364,7 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             val d = dists[i]
             drawPillButton(
                 g, mouseX, mouseY,
-                x + 12 + i * (b3W + 4), y + 82, b3W, 20,
+                x + 12 + i * (b3W + 4), y + 81, b3W, 21,
                 "+${d}m",
                 ButtonStyle.TONAL, t, true
             ) {
@@ -324,63 +372,15 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             }
         }
 
-        // Row 3: Start / Pause / Cancel / Undo Build
-        val st = ClientPavingState.status
-        val isActive = st?.active == true
-        val canStart = ClientPavingState.hasEnoughWaypoints()
-        val halfActW = (leftW - 30) / 2
-
-        if (!isActive) {
-            drawPillButton(
-                g, mouseX, mouseY,
-                x + 12, y + 110, halfActW, 24,
-                I18n.get("terrapaver.action.start"),
-                ButtonStyle.FILLED, t, canStart
-            ) {
-                save()
-                TerraPaverNet.sendToServer(
-                    TerraPaverNet.C2SStartPave(ClientPavingState.waypoints.toList(), cfg.toJson())
-                )
-            }
-        } else {
-            val pauseText = I18n.get(if (st?.paused == true) "terrapaver.action.resume" else "terrapaver.action.pause")
-            drawPillButton(
-                g, mouseX, mouseY,
-                x + 12, y + 110, halfActW, 24,
-                pauseText,
-                ButtonStyle.TONAL, t, true
-            ) {
-                TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_TOGGLE_PAUSE))
-            }
-        }
-
-        if (isActive) {
-            drawPillButton(
-                g, mouseX, mouseY,
-                x + 18 + halfActW, y + 110, halfActW, 24,
-                I18n.get("terrapaver.action.cancel"),
-                ButtonStyle.DANGER, t, true
-            ) {
-                TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_CANCEL))
-            }
-        } else {
-            drawPillButton(
-                g, mouseX, mouseY,
-                x + 18 + halfActW, y + 110, halfActW, 24,
-                I18n.get("terrapaver.action.undo"),
-                ButtonStyle.OUTLINED, t, ClientPavingState.canUndo
-            ) {
-                TerraPaverNet.sendToServer(TerraPaverNet.C2SControlPave(TerraPaverNet.ACTION_UNDO))
-            }
-        }
-
         val hintLine = M3Draw.fitText(font, I18n.get("terrapaver.overview.wp_tip"), leftW - 24)
-        g.drawString(font, hintLine, x + 12, y + 142, t.onSurfaceVariant, false)
+        g.drawString(font, hintLine, x + 12, y + 110, t.onSurfaceVariant, false)
 
         // Card 2: Live Progress & Telemetry Card
+        val st = ClientPavingState.status
         val progY = y + card1H + 10
-        val progH = max(108, viewportH - card1H - 10)
+        val progH = max(112, viewportH - card1H - 10)
         M3Draw.drawCard(g, x, progY, leftW, progH, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, x, progY, leftW, progH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.overview.progress_title"), leftW - 24), x + 12, progY + 10, t.onSurface, false)
 
         val statusLabel = if (st != null) I18n.get(st.statusKey) else I18n.get("terrapaver.status.ready")
@@ -414,15 +414,16 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
         // Right Column: Live Cross-Section Preview + Engineering Summary
         val rightY = if (stacked) leftBottom + 10 else y
-        val rightH = if (stacked) 220 else max(280, viewportH)
+        val rightH = if (stacked) 220 else max(250, viewportH)
         M3Draw.drawCard(g, rightX, rightY, rightW, rightH, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, rightX, rightY, rightW, rightH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         M3Draw.drawCrossSectionPreview(
             g, font,
-            rightX + 8, rightY + 8, rightW - 16, rightH - 74,
+            rightX + 8, rightY + 8, rightW - 16, (rightH - 76).coerceAtLeast(96),
             cfg, t, I18n.get("terrapaver.preview.cross_section")
         )
 
-        val sy = rightY + rightH - 58
+        val sy = rightY + rightH - 60
         g.drawString(font, M3Draw.fitText(font, "${I18n.get("terrapaver.cfg.mode")}: ${I18n.get(cfg.pavingMode.key)}", rightW - 24), rightX + 12, sy, t.onSurface, false)
         g.drawString(font, M3Draw.fitText(font, "${I18n.get("terrapaver.cfg.align")}: ${I18n.get(cfg.alignmentMode.key)}", rightW - 24), rightX + 12, sy + 14, t.onSurfaceVariant, false)
         g.drawString(font, M3Draw.fitText(font, "${I18n.get("terrapaver.cfg.obstacle")}: ${I18n.get(cfg.obstacleMode.key)}", rightW - 24), rightX + 12, sy + 28, t.onSurfaceVariant, false)
@@ -436,8 +437,19 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         g: GuiGraphics, mouseX: Int, mouseY: Int,
         x: Int, y: Int, w: Int, t: M3Palette
     ): Int {
-        val cardH = 446
-        M3Draw.drawCard(g, x, y, w, cardH, t, elevated = true)
+        val isRoad = cfg.pavingMode == PavingMode.ROAD
+        val hasLamp = cfg.activeLampLayout() != LampLayout.OFF
+        val colW = (w - 34) / 2
+
+        // Pre-compute exact height so card wraps tightly with zero dead space
+        var calcH = 12 + 43 + 45 + 29 + 29 + 41 // mode + align + width + slope + lampLayout
+        if (isRoad) calcH += 43 // roadStyle
+        if (hasLamp) calcH += 43 // lampStyle
+        calcH += if (isRoad) 64 else 32 // toggles
+        calcH += 10
+
+        M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         var cy = y + 12
 
         g.drawString(font, I18n.get("terrapaver.cfg.mode"), x + 14, cy, t.onSurface, false)
@@ -445,7 +457,7 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         drawSegmentedRow(
             g, mouseX, mouseY, x + 14, cy, w - 28, 22,
             listOf(I18n.get(PavingMode.ROAD.key), I18n.get(PavingMode.CREATE_RAIL.key)),
-            if (cfg.pavingMode == PavingMode.ROAD) 0 else 1,
+            if (isRoad) 0 else 1,
             t
         ) { idx ->
             cfg.pavingMode = if (idx == 0) PavingMode.ROAD else PavingMode.CREATE_RAIL
@@ -458,19 +470,21 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         }
         cy += 30
 
-        g.drawString(font, I18n.get("terrapaver.cfg.style"), x + 14, cy, t.onSurface, false)
-        cy += 13
-        val styles = RoadStyle.entries
-        drawSegmentedRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28, 22,
-            styles.map { I18n.get(it.key) },
-            styles.indexOf(cfg.roadStyle),
-            t
-        ) { idx ->
-            cfg.roadStyle = styles[idx]
-            save()
+        if (isRoad) {
+            g.drawString(font, I18n.get("terrapaver.cfg.style"), x + 14, cy, t.onSurface, false)
+            cy += 13
+            val styles = RoadStyle.entries
+            drawSegmentedRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28, 22,
+                styles.map { I18n.get(it.key) },
+                styles.indexOf(cfg.roadStyle),
+                t
+            ) { idx ->
+                cfg.roadStyle = styles[idx]
+                save()
+            }
+            cy += 30
         }
-        cy += 30
 
         g.drawString(font, I18n.get("terrapaver.cfg.align"), x + 14, cy, t.onSurface, false)
         cy += 13
@@ -498,70 +512,94 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             2, 8, { cfg.maxSlopeRun }, "1:${cfg.maxSlopeRun}", t
         ) { v -> cfg.maxSlopeRun = v; save() }
 
-        // Architectural Street Lighting Controls
-        g.drawString(font, I18n.get("terrapaver.cfg.road_lamp_layout"), x + 14, cy, t.onSurface, false)
-        cy += 13
+        // Only show the active mode's lamp layout (eliminates conflicting dual rows!)
         val layouts = LampLayout.entries
-        drawSegmentedRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28, 21,
-            layouts.map { I18n.get(it.key) },
-            layouts.indexOf(cfg.roadLampLayout),
-            t
-        ) { idx ->
-            cfg.roadLampLayout = layouts[idx]
-            save()
+        if (isRoad) {
+            g.drawString(font, I18n.get("terrapaver.cfg.road_lamp_layout"), x + 14, cy, t.onSurface, false)
+            cy += 13
+            drawSegmentedRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28, 21,
+                layouts.map { I18n.get(it.key) },
+                layouts.indexOf(cfg.roadLampLayout),
+                t
+            ) { idx ->
+                cfg.roadLampLayout = layouts[idx]
+                save()
+            }
+            cy += 28
+        } else {
+            g.drawString(font, I18n.get("terrapaver.cfg.rail_lamp_layout"), x + 14, cy, t.onSurface, false)
+            cy += 13
+            drawSegmentedRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28, 21,
+                layouts.map { I18n.get(it.key) },
+                layouts.indexOf(cfg.railLampLayout),
+                t
+            ) { idx ->
+                cfg.railLampLayout = layouts[idx]
+                save()
+            }
+            cy += 28
         }
-        cy += 28
 
-        g.drawString(font, I18n.get("terrapaver.cfg.rail_lamp_layout"), x + 14, cy, t.onSurface, false)
-        cy += 13
-        drawSegmentedRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28, 21,
-            layouts.map { I18n.get(it.key) },
-            layouts.indexOf(cfg.railLampLayout),
-            t
-        ) { idx ->
-            cfg.railLampLayout = layouts[idx]
-            save()
+        if (hasLamp) {
+            g.drawString(font, I18n.get("terrapaver.cfg.lamp_style"), x + 14, cy, t.onSurface, false)
+            cy += 13
+            val lampStyles = LampStyle.entries
+            drawSegmentedRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28, 21,
+                lampStyles.map { I18n.get(it.key) },
+                lampStyles.indexOf(cfg.lampStyle),
+                t
+            ) { idx ->
+                cfg.lampStyle = lampStyles[idx]
+                save()
+            }
+            cy += 30
         }
-        cy += 28
 
-        g.drawString(font, I18n.get("terrapaver.cfg.lamp_style"), x + 14, cy, t.onSurface, false)
-        cy += 13
-        val lampStyles = LampStyle.entries
-        drawSegmentedRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28, 21,
-            lampStyles.map { I18n.get(it.key) },
-            lampStyles.indexOf(cfg.lampStyle),
-            t
-        ) { idx ->
-            cfg.lampStyle = lampStyles[idx]
-            save()
+        if (isRoad) {
+            drawSwitchTile(g, mouseX, mouseY, x + 14, cy, colW, I18n.get("terrapaver.cfg.guardrails"), cfg.addGuardrails, t) {
+                cfg.addGuardrails = !cfg.addGuardrails; save()
+            }
+            drawSwitchTile(g, mouseX, mouseY, x + 20 + colW, cy, colW, I18n.get("terrapaver.cfg.markings"), cfg.addLaneMarkings, t) {
+                cfg.addLaneMarkings = !cfg.addLaneMarkings; save()
+            }
+            cy += 32
+            drawSwitchTile(g, mouseX, mouseY, x + 14, cy, w - 28, I18n.get("terrapaver.cfg.smooth_slabs"), cfg.smoothSlabs, t) {
+                cfg.smoothSlabs = !cfg.smoothSlabs; save()
+            }
+        } else {
+            drawSwitchTile(g, mouseX, mouseY, x + 14, cy, w - 28, I18n.get("terrapaver.cfg.guardrails"), cfg.addGuardrails, t) {
+                cfg.addGuardrails = !cfg.addGuardrails; save()
+            }
         }
-        cy += 30
-
-        val colW = (w - 34) / 2
-        drawSwitchTile(g, mouseX, mouseY, x + 14, cy, colW, I18n.get("terrapaver.cfg.guardrails"), cfg.addGuardrails, t) {
-            cfg.addGuardrails = !cfg.addGuardrails; save()
-        }
-        drawSwitchTile(g, mouseX, mouseY, x + 20 + colW, cy, colW, I18n.get("terrapaver.cfg.markings"), cfg.addLaneMarkings, t) {
-            cfg.addLaneMarkings = !cfg.addLaneMarkings; save()
-        }
-        cy += 32
-        drawSwitchTile(g, mouseX, mouseY, x + 14, cy, w - 28, I18n.get("terrapaver.cfg.smooth_slabs"), cfg.smoothSlabs, t) {
-            cfg.smoothSlabs = !cfg.smoothSlabs; save()
-        }
-        return cardH
+        return calcH
     }
 
     private fun renderTunnelBridgeTab(
         g: GuiGraphics, mouseX: Int, mouseY: Int,
         x: Int, y: Int, w: Int, t: M3Palette
     ): Int {
-        val cardH = 352
-        M3Draw.drawCard(g, x, y, w, cardH, t, elevated = true)
-        var cy = y + 10
         val halfW = (w - 36) / 2
+        val showWallsStyle = cfg.addTunnelWalls || cfg.riverStrategy == RiverStrategy.SHIELD_TUNNEL
+        val showLightInt = cfg.addTunnelLights
+        val showPierSp = cfg.riverStrategy == RiverStrategy.AUTO_VIADUCT
+        val showExtraRow = showLightInt || showPierSp
+
+        var calcH = 10 + 42 + 32 // obstacle + autoTunnel
+        calcH += if (!cfg.autoTunnelSize) 30 else 28
+        calcH += 32 // walls + lights toggles
+        if (showWallsStyle) calcH += 39
+        calcH += 39 // tunnelShape
+        calcH += 40 // riverStrategy
+        if (showExtraRow) calcH += 32
+        calcH += 38 // terrain blending
+        calcH += 8
+
+        M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
+        var cy = y + 10
 
         g.drawString(font, I18n.get("terrapaver.cfg.obstacle"), x + 14, cy, t.onSurface, false)
         cy += 12
@@ -627,19 +665,21 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         }
         cy += 32
 
-        g.drawString(font, I18n.get("terrapaver.cfg.tunnel_wall_style"), x + 14, cy, t.onSurface, false)
-        cy += 12
-        val wallStyles = TunnelWallStyle.entries
-        drawSegmentedRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28, 21,
-            wallStyles.map { I18n.get(it.key) },
-            wallStyles.indexOf(cfg.tunnelWallStyle),
-            t
-        ) { idx ->
-            cfg.tunnelWallStyle = wallStyles[idx]
-            save()
+        if (showWallsStyle) {
+            g.drawString(font, I18n.get("terrapaver.cfg.tunnel_wall_style"), x + 14, cy, t.onSurface, false)
+            cy += 12
+            val wallStyles = TunnelWallStyle.entries
+            drawSegmentedRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28, 21,
+                wallStyles.map { I18n.get(it.key) },
+                wallStyles.indexOf(cfg.tunnelWallStyle),
+                t
+            ) { idx ->
+                cfg.tunnelWallStyle = wallStyles[idx]
+                save()
+            }
+            cy += 27
         }
-        cy += 27
 
         g.drawString(font, I18n.get("terrapaver.cfg.tunnel_shape"), x + 14, cy, t.onSurface, false)
         cy += 12
@@ -668,43 +708,60 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         }
         cy += 28
 
-        drawSliderRow(
-            g, mouseX, mouseY, x + 14, cy, halfW,
-            I18n.get("terrapaver.cfg.tunnel_light_interval"),
-            4, 16, { cfg.tunnelLightInterval }, "${cfg.tunnelLightInterval}m", t
-        ) { v -> cfg.tunnelLightInterval = v; save() }
-
-        drawSliderRow(
-            g, mouseX, mouseY, x + 22 + halfW, cy, halfW,
-            I18n.get("terrapaver.cfg.pillar_spacing"),
-            4, 16, { cfg.viaductPillarSpacing }, "${cfg.viaductPillarSpacing}m", t
-        ) { v -> cfg.viaductPillarSpacing = v; save() }
-        cy += 32
+        if (showExtraRow) {
+            if (showLightInt) {
+                val lw = if (showPierSp) halfW else (w - 28)
+                drawSliderRow(
+                    g, mouseX, mouseY, x + 14, cy, lw,
+                    I18n.get("terrapaver.cfg.tunnel_light_interval"),
+                    4, 16, { cfg.tunnelLightInterval }, "${cfg.tunnelLightInterval}m", t
+                ) { v -> cfg.tunnelLightInterval = v; save() }
+            }
+            if (showPierSp) {
+                val px = if (showLightInt) (x + 22 + halfW) else (x + 14)
+                val pw = if (showLightInt) halfW else (w - 28)
+                drawSliderRow(
+                    g, mouseX, mouseY, px, cy, pw,
+                    I18n.get("terrapaver.cfg.pillar_spacing"),
+                    4, 16, { cfg.viaductPillarSpacing }, "${cfg.viaductPillarSpacing}m", t
+                ) { v -> cfg.viaductPillarSpacing = v; save() }
+            }
+            cy += 32
+        }
 
         // Natural Terrain Blending Section
+        val blendW = if (cfg.terrainBlending) halfW else (w - 28)
         drawSwitchTile(
-            g, mouseX, mouseY, x + 14, cy, halfW,
+            g, mouseX, mouseY, x + 14, cy, blendW,
             I18n.get("terrapaver.cfg.terrain_blending"),
             cfg.terrainBlending, t
         ) {
             cfg.terrainBlending = !cfg.terrainBlending
             save()
         }
-        drawSliderRow(
-            g, mouseX, mouseY, x + 22 + halfW, cy + 1, halfW,
-            I18n.get("terrapaver.cfg.blend_radius"),
-            2, 10, { cfg.blendRadius }, "${cfg.blendRadius}m", t
-        ) { v -> cfg.blendRadius = v; save() }
+        if (cfg.terrainBlending) {
+            drawSliderRow(
+                g, mouseX, mouseY, x + 22 + halfW, cy + 1, halfW,
+                I18n.get("terrapaver.cfg.blend_radius"),
+                2, 10, { cfg.blendRadius }, "${cfg.blendRadius}m", t
+            ) { v -> cfg.blendRadius = v; save() }
+        }
 
-        return cardH
+        return calcH
     }
 
     private fun renderEngineTab(
         g: GuiGraphics, mouseX: Int, mouseY: Int,
         x: Int, y: Int, w: Int, t: M3Palette
     ): Int {
-        val cardH = 266
-        M3Draw.drawCard(g, x, y, w, cardH, t, elevated = true)
+        val showLampInterval = cfg.activeLampLayout() != LampLayout.OFF
+        val showCutThresh = cfg.obstacleMode != ObstacleMode.SURFACE_ONLY
+        var calcH = 12 + 29 + 96 + 10
+        if (showLampInterval) calcH += 29
+        if (showCutThresh) calcH += 29
+
+        M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
+        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         var cy = y + 12
 
         cy = drawSliderRow(
@@ -713,17 +770,21 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             24, 512, { cfg.blocksPerTick }, "${cfg.blocksPerTick}/tick", t
         ) { v -> cfg.blocksPerTick = v; save() }
 
-        cy = drawSliderRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28,
-            I18n.get("terrapaver.cfg.light_interval"),
-            6, 24, { cfg.lightInterval }, "${cfg.lightInterval}m", t
-        ) { v -> cfg.lightInterval = v; save() }
+        if (showLampInterval) {
+            cy = drawSliderRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28,
+                I18n.get("terrapaver.cfg.light_interval"),
+                6, 24, { cfg.lightInterval }, "${cfg.lightInterval}m", t
+            ) { v -> cfg.lightInterval = v; save() }
+        }
 
-        cy = drawSliderRow(
-            g, mouseX, mouseY, x + 14, cy, w - 28,
-            I18n.get("terrapaver.cfg.cut_threshold"),
-            2, 12, { cfg.tunnelCutThreshold }, "${cfg.tunnelCutThreshold}m", t
-        ) { v -> cfg.tunnelCutThreshold = v; save() }
+        if (showCutThresh) {
+            cy = drawSliderRow(
+                g, mouseX, mouseY, x + 14, cy, w - 28,
+                I18n.get("terrapaver.cfg.cut_threshold"),
+                2, 12, { cfg.tunnelCutThreshold }, "${cfg.tunnelCutThreshold}m", t
+            ) { v -> cfg.tunnelCutThreshold = v; save() }
+        }
 
         drawSwitchTile(
             g, mouseX, mouseY, x + 14, cy, w - 28,
@@ -753,19 +814,7 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             cfg.dropExcavatedBlocks = !cfg.dropExcavatedBlocks
             save()
         }
-        cy += 38
-
-        drawPillButton(
-            g, mouseX, mouseY,
-            x + 14, cy, 140, 22,
-            I18n.get("terrapaver.action.reset"),
-            ButtonStyle.OUTLINED, t, true
-        ) {
-            val themeKeep = cfg.m3SeedTheme
-            cfg = PavingConfig(m3SeedTheme = themeKeep)
-            save()
-        }
-        return cardH
+        return calcH
     }
 
     private fun registerClick(x: Int, y: Int, w: Int, h: Int, onClick: () -> Unit) {

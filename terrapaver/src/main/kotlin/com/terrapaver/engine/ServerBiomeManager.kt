@@ -5,6 +5,7 @@ import com.terrapaver.config.BiomeShape
 import com.terrapaver.config.BiomeSplitMode
 import com.terrapaver.config.BiomeVerticalMode
 import com.terrapaver.network.TerraPaverNet
+import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Holder
 import net.minecraft.core.QuartPos
@@ -15,6 +16,8 @@ import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
 import net.minecraft.tags.BiomeTags
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
@@ -237,15 +240,16 @@ object ServerBiomeManager {
         val minCz = minZ shr 4
         val maxCz = maxZ shr 4
 
+        val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, (minX + maxX) / 2, (minZ + maxZ) / 2)
         val yLoBound = when (cfg.verticalMode) {
-            BiomeVerticalMode.FULL_HEIGHT -> level.minBuildHeight
-            BiomeVerticalMode.CUSTOM_Y -> max(level.minBuildHeight, cfg.customMinY)
-            BiomeVerticalMode.SURFACE_BAND -> level.minBuildHeight
+            BiomeVerticalMode.FULL_HEIGHT -> effMinY
+            BiomeVerticalMode.CUSTOM_Y -> max(effMinY, cfg.customMinY)
+            BiomeVerticalMode.SURFACE_BAND -> effMinY
         }
         val yHiBound = when (cfg.verticalMode) {
-            BiomeVerticalMode.FULL_HEIGHT -> level.maxBuildHeight - 1
-            BiomeVerticalMode.CUSTOM_Y -> min(level.maxBuildHeight - 1, cfg.customMaxY)
-            BiomeVerticalMode.SURFACE_BAND -> level.maxBuildHeight - 1
+            BiomeVerticalMode.FULL_HEIGHT -> effMaxY - 1
+            BiomeVerticalMode.CUSTOM_Y -> min(effMaxY - 1, cfg.customMaxY)
+            BiomeVerticalMode.SURFACE_BAND -> effMaxY - 1
         }
 
         val modifiedChunks = ArrayList<ChunkAccess>()
@@ -380,6 +384,32 @@ object ServerBiomeManager {
                     chosen
                 }
 
+                // Capture pre-mutation surface eligibility BEFORE fillBiomesFromNoise alters the chunk's biome!
+                val cMinX = max(minX, cx shl 4)
+                val cMaxX = min(maxX, (cx shl 4) + 15)
+                val cMinZ = max(minZ, cz shl 4)
+                val cMaxZ = min(maxZ, (cz shl 4) + 15)
+                val surfaceEligible = if (cfg.adaptSurfaceBlocks || cfg.adaptWeatherSnow) {
+                    val mask = BooleanArray(256)
+                    val mPos = BlockPos.MutableBlockPos()
+                    for (bx in cMinX..cMaxX) {
+                        for (bz in cMinZ..cMaxZ) {
+                            val gy = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
+                            if (gy < level.minBuildHeight) continue
+                            mPos.set(bx, gy, bz)
+                            val orig = chunk.getNoiseBiome(bx shr 2, gy shr 2, bz shr 2)
+                            if (cfg.preserveRiversAndOceans && (orig.`is`(BiomeTags.IS_RIVER) || orig.`is`(BiomeTags.IS_OCEAN))) {
+                                continue
+                            }
+                            if (sourceFilterId != null && orig.unwrapKey().map { it.location() }.orElse(null) != sourceFilterId) {
+                                continue
+                            }
+                            mask[((bz and 15) shl 4) or (bx and 15)] = true
+                        }
+                    }
+                    mask
+                } else null
+
                 chunk.fillBiomesFromNoise(resolver, sampler)
                 if (pendingLockBits.isNotEmpty()) {
                     val bs = dimLocks.getOrPut(chunkLong) { BitSet(4096) }
@@ -392,23 +422,19 @@ object ServerBiomeManager {
                     chunkBackups[ChunkPos(cx, cz)] = backups
                 }
 
-                if (cfg.adaptSurfaceBlocks || cfg.adaptWeatherSnow) {
-                    val cMinX = max(minX, cx shl 4)
-                    val cMaxX = min(maxX, (cx shl 4) + 15)
-                    val cMinZ = max(minZ, cz shl 4)
-                    val cMaxZ = min(maxZ, (cz shl 4) + 15)
+                if (surfaceEligible != null) {
                     val chunkBlocks = adaptChunkSurface(
                         level = level,
                         chunk = chunk,
                         pickHolderFn = { bx, bz -> pickHolderAt(bx, bz) },
                         cfg = cfg,
-                        sourceFilterId = sourceFilterId,
                         cMinX = cMinX,
                         cMaxX = cMaxX,
                         cMinZ = cMinZ,
                         cMaxZ = cMaxZ,
                         inShapeFn = inShapeFn,
                         edgeAlphaFn = edgeAlphaFn,
+                        surfaceEligible = surfaceEligible,
                         protectedLocks = if (cfg.overwriteExisting) null else existingLockBits,
                         blockBackups = blockBackups
                     )
@@ -432,9 +458,16 @@ object ServerBiomeManager {
         syncState(player)
 
         val ms = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
+        if (changedQuarts > 0 || changedBlocks > 0) {
+            TerraPaverLog.info(
+                "BiomeEditor",
+                "Applied ${cfg.targetBiome} (${cfg.shape}/${cfg.splitMode}) dim=$dimId quarts=$changedQuarts blocks=$changedBlocks chunks=${modifiedChunks.size} in ${ms}ms"
+            )
+        }
         val biomeDisplayName = Component.translatable("biome.${targetId!!.namespace}.${targetId.path}")
         when {
             changedQuarts > 0 -> {
+                player.serverLevel().playSound(null, player.x, player.y, player.z, SoundEvents.AZALEA_LEAVES_PLACE, SoundSource.PLAYERS, 0.55f, 1.1f)
                 player.displayClientMessage(
                     Component.translatable(
                         "terrapaver.biome.msg.applied",
@@ -450,8 +483,8 @@ object ServerBiomeManager {
                 player.displayClientMessage(
                     Component.translatable(
                         "terrapaver.biome.msg.surface_only",
-                        biomeDisplayName,
                         changedBlocks,
+                        biomeDisplayName,
                         ms
                     ),
                     true
@@ -496,13 +529,13 @@ object ServerBiomeManager {
         chunk: ChunkAccess,
         pickHolderFn: (Int, Int) -> Holder.Reference<Biome>,
         cfg: BiomeConfig,
-        sourceFilterId: ResourceLocation?,
         cMinX: Int,
         cMaxX: Int,
         cMinZ: Int,
         cMaxZ: Int,
         inShapeFn: (Int, Int) -> Boolean,
         edgeAlphaFn: (Int, Int) -> Double,
+        surfaceEligible: BooleanArray,
         protectedLocks: BitSet?,
         blockBackups: MutableMap<Long, BlockState>
     ): Int {
@@ -511,49 +544,83 @@ object ServerBiomeManager {
 
         for (bx in cMinX..cMaxX) {
             for (bz in cMinZ..cMaxZ) {
+                if (!surfaceEligible[((bz and 15) shl 4) or (bx and 15)]) continue
                 if (!inShapeFn(bx, bz)) continue
                 if (cfg.edgeFeather > 0) {
                     val alpha = edgeAlphaFn(bx, bz)
                     if (alpha < 1.0 && deterministicNoise(bx, bz) > alpha) continue
                 }
-                val groundY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
+                var groundY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
                 if (groundY < level.minBuildHeight) continue
                 if (protectedLocks != null && protectedLocks.get(localQuartBit(bx shr 2, groundY shr 2, bz shr 2))) {
                     continue
                 }
                 pos.set(bx, groundY, bz)
 
-                val curBiome = level.getBiome(pos)
-                if (cfg.preserveRiversAndOceans && (curBiome.`is`(BiomeTags.IS_RIVER) || curBiome.`is`(BiomeTags.IS_OCEAN))) {
-                    continue
-                }
-                if (sourceFilterId != null && curBiome.unwrapKey().map { it.location() }.orElse(null) != sourceFilterId) {
-                    continue
-                }
-
                 val targetHolder = pickHolderFn(bx, bz)
                 val targetId = targetHolder.key().location()
                 val path = targetId.path
-                val isDesert = path.contains("desert") || path.contains("beach")
+                val isDesert = path.contains("desert") || path.endsWith("beach") || path == "warm_ocean"
                 val isBadlands = path.contains("badlands")
                 val isMushroom = path.contains("mushroom")
+                val isLush = path.contains("lush")
+                val isDeepDark = path.contains("deep_dark")
+                val isDripstone = path.contains("dripstone")
+                val isPodzol = path.contains("old_growth_pine") || path.contains("old_growth_spruce") || path.contains("bamboo")
+                val isMangrove = path.contains("mangrove")
+                val isCrimson = path.contains("crimson")
+                val isWarped = path.contains("warped")
+                val isSoulValley = path.contains("soul_sand")
+                val isBasalt = path.contains("basalt")
+                val isNetherWastes = path.contains("nether_wastes")
+                val isEnd = path.contains("end") && !path.contains("meadow")
                 val isSnowy = path.contains("snowy") || path.contains("frozen") || path.contains("ice") || path.contains("peaks")
-                val isSwamp = path.contains("swamp") || path.contains("mangrove")
+                val isSwamp = path.contains("swamp") || isMangrove
+
+                val shouldSnow = isSnowy || targetHolder.value().coldEnoughToSnow(pos)
+
+                // If heightmap landed directly on a multi-layer snow cap, inspect soil block underneath
+                var snowLayerAtGround = level.getBlockState(pos).`is`(Blocks.SNOW)
+                if (snowLayerAtGround && groundY - 1 >= level.minBuildHeight) {
+                    if (cfg.adaptWeatherSnow && !shouldSnow) {
+                        val snowState = level.getBlockState(pos)
+                        blockBackups.putIfAbsent(pos.asLong(), snowState)
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2)
+                        count++
+                        snowLayerAtGround = false
+                    }
+                    groundY -= 1
+                    pos.set(bx, groundY, bz)
+                }
 
                 val curState = level.getBlockState(pos)
                 if (cfg.adaptSurfaceBlocks && curState.fluidState.isEmpty) {
-                    val replacement: BlockState? = when {
-                        isDesert && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) || curState.`is`(Blocks.MYCELIUM)) ->
-                            Blocks.SAND.defaultBlockState()
-                        isBadlands && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT)) ->
-                            Blocks.RED_SAND.defaultBlockState()
-                        isMushroom && (curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) || curState.`is`(Blocks.SAND)) ->
-                            Blocks.MYCELIUM.defaultBlockState()
-                        isSwamp && curState.`is`(Blocks.SAND) ->
-                            Blocks.GRASS_BLOCK.defaultBlockState()
-                        !isDesert && !isBadlands && !isMushroom && (curState.`is`(Blocks.SAND) || curState.`is`(Blocks.RED_SAND) || curState.`is`(Blocks.MYCELIUM)) ->
-                            Blocks.GRASS_BLOCK.defaultBlockState()
-                        else -> null
+                    val replaceableNatural = curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) ||
+                        curState.`is`(Blocks.COARSE_DIRT) || curState.`is`(Blocks.PODZOL) ||
+                        curState.`is`(Blocks.SAND) || curState.`is`(Blocks.RED_SAND) ||
+                        curState.`is`(Blocks.MYCELIUM) || curState.`is`(Blocks.MOSS_BLOCK) ||
+                        curState.`is`(Blocks.MUD) || curState.`is`(Blocks.SNOW_BLOCK) ||
+                        curState.`is`(Blocks.NETHERRACK) || curState.`is`(Blocks.CRIMSON_NYLIUM) ||
+                        curState.`is`(Blocks.WARPED_NYLIUM) || curState.`is`(Blocks.SOUL_SAND) ||
+                        curState.`is`(Blocks.BASALT) || curState.`is`(Blocks.END_STONE) ||
+                        curState.`is`(Blocks.SCULK) || curState.`is`(Blocks.DRIPSTONE_BLOCK)
+                    val replacement: BlockState? = if (!replaceableNatural || (isSnowy && curState.`is`(Blocks.SNOW_BLOCK))) null else when {
+                        isCrimson -> Blocks.CRIMSON_NYLIUM.defaultBlockState()
+                        isWarped -> Blocks.WARPED_NYLIUM.defaultBlockState()
+                        isSoulValley -> Blocks.SOUL_SAND.defaultBlockState()
+                        isBasalt -> Blocks.BASALT.defaultBlockState()
+                        isNetherWastes -> Blocks.NETHERRACK.defaultBlockState()
+                        isEnd -> Blocks.END_STONE.defaultBlockState()
+                        isDeepDark -> Blocks.SCULK.defaultBlockState()
+                        isLush -> Blocks.MOSS_BLOCK.defaultBlockState()
+                        isDripstone -> Blocks.DRIPSTONE_BLOCK.defaultBlockState()
+                        isMangrove -> Blocks.MUD.defaultBlockState()
+                        isDesert -> Blocks.SAND.defaultBlockState()
+                        isBadlands -> Blocks.RED_SAND.defaultBlockState()
+                        isMushroom -> Blocks.MYCELIUM.defaultBlockState()
+                        isPodzol -> Blocks.PODZOL.defaultBlockState()
+                        isSwamp -> Blocks.GRASS_BLOCK.defaultBlockState()
+                        else -> Blocks.GRASS_BLOCK.defaultBlockState()
                     }
                     if (replacement != null && replacement != curState) {
                         blockBackups.putIfAbsent(pos.asLong(), curState)
@@ -565,7 +632,6 @@ object ServerBiomeManager {
                 if (cfg.adaptWeatherSnow) {
                     pos.set(bx, groundY + 1, bz)
                     val above = level.getBlockState(pos)
-                    val shouldSnow = isSnowy || targetHolder.value().coldEnoughToSnow(pos)
                     if (shouldSnow && above.isAir && level.getBlockState(pos.below()).isSolidRender(level, pos.below())) {
                         blockBackups.putIfAbsent(pos.asLong(), above)
                         level.setBlock(pos, Blocks.SNOW.defaultBlockState(), 2)
@@ -614,7 +680,9 @@ object ServerBiomeManager {
             restoredChunks.add(chunk)
         }
 
-        for ((posLong, state) in entry.blockBackups) {
+        val bList = entry.blockBackups.entries.toList()
+        for (i in bList.indices.reversed()) {
+            val (posLong, state) = bList[i]
             val pos = BlockPos.of(posLong)
             level.setBlock(pos, state, 2)
         }
@@ -636,6 +704,7 @@ object ServerBiomeManager {
             level.chunkSource.chunkMap.resendBiomesForChunks(restoredChunks)
         }
         syncState(player)
+        player.serverLevel().playSound(null, player.x, player.y, player.z, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.45f, 0.9f)
         player.displayClientMessage(Component.translatable("terrapaver.biome.msg.undone", restoredChunks.size), true)
     }
 

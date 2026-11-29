@@ -1,10 +1,11 @@
 package com.terrapaver.item
 
 import com.terrapaver.client.TerraPaverClientHooks
-import com.terrapaver.engine.ServerPavingManager
+import com.terrapaver.config.PavingConfig
+import com.terrapaver.network.TerraPaverNet
 import net.minecraft.ChatFormatting
+import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
-import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.InteractionResultHolder
@@ -28,8 +29,10 @@ class ItemPavingSurveyor(properties: Properties) : Item(properties.stacksTo(1)) 
             return InteractionResult.SUCCESS
         }
 
-        if (!level.isClientSide && player is ServerPlayer) {
-            ServerPavingManager.handleSurveyorClick(player, context.clickedPos)
+        if (level.isClientSide) {
+            TerraPaverNet.sendToServer(
+                TerraPaverNet.C2SSurveyorClick(context.clickedPos, isAir = false, PavingConfig.clientConfig.toJson())
+            )
         }
         player.swing(context.hand)
         return InteractionResult.SUCCESS
@@ -49,12 +52,12 @@ class ItemPavingSurveyor(properties: Properties) : Item(properties.stacksTo(1)) 
         val end = start.add(look.x * 64.0, look.y * 64.0, look.z * 64.0)
         val hit = level.clip(ClipContext(start, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
 
-        if (!level.isClientSide && player is ServerPlayer) {
-            if (hit.type == HitResult.Type.BLOCK) {
-                ServerPavingManager.handleSurveyorClick(player, hit.blockPos)
-            } else {
-                ServerPavingManager.handleSurveyorAirClick(player)
-            }
+        if (level.isClientSide) {
+            val isAir = hit.type != HitResult.Type.BLOCK
+            val pos = if (isAir) BlockPos.ZERO else hit.blockPos
+            TerraPaverNet.sendToServer(
+                TerraPaverNet.C2SSurveyorClick(pos, isAir = isAir, PavingConfig.clientConfig.toJson())
+            )
         }
         player.swing(hand)
         return InteractionResultHolder.success(stack)

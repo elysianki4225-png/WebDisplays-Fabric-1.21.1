@@ -344,11 +344,17 @@ class IncrementalRoutePlanner(
             val cz = cCell / gridW
             val curY = stateY[cs]
             val curSlopeSign = stateSlopeSign[cs]
+            val prevState = cameFrom[cs]
+            val prevDir = if (prevState >= 0) prevState % 8 else -1
 
             for (nd in 0 until 8) {
-                // Disallow sharp reversals (>= 135 deg) to guarantee smooth highway/rail curvature!
+                // Disallow sharp reversals (>= 135 deg) AND tight 2-cell hairpins so tunnels/curves never pinch closed!
                 val dAng = abs(nd - cDir).let { min(it, 8 - it) }
                 if (dAng >= 3) continue
+                if (prevDir >= 0) {
+                    val dAng2 = abs(nd - prevDir).let { min(it, 8 - it) }
+                    if (dAng2 >= 3 && dAng >= 1) continue
+                }
 
                 val nx = cx + dirs[nd][0]
                 val nz = cz + dirs[nd][1]
@@ -444,7 +450,7 @@ class IncrementalRoutePlanner(
                 val wz = (minGz + nz) * gridStep + gridStep * 0.5
                 var prevOverlapPenalty = 0.0
                 if (allPathNodes.size > 16) {
-                    val minClear = cfg.roadWidth + 10.0
+                    val minClear = cfg.roadWidth + 14.0
                     val limitIdx = allPathNodes.size - 12
                     var k = 0
                     while (k < limitIdx) {

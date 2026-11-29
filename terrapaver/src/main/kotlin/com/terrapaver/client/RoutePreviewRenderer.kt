@@ -1,6 +1,7 @@
 package com.terrapaver.client
 
 import com.mojang.blaze3d.systems.RenderSystem
+import com.mojang.blaze3d.vertex.BufferBuilder
 import com.mojang.blaze3d.vertex.BufferUploader
 import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.Tesselator
@@ -10,6 +11,7 @@ import com.terrapaver.engine.StationType
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext
 import net.minecraft.client.renderer.GameRenderer
 import org.joml.Matrix4f
+import kotlin.math.hypot
 
 object RoutePreviewRenderer {
     fun render(context: WorldRenderContext) {
@@ -25,20 +27,46 @@ object RoutePreviewRenderer {
         RenderSystem.enableBlend()
         RenderSystem.defaultBlendFunc()
         RenderSystem.disableCull()
-        RenderSystem.enableDepthTest()
         RenderSystem.setShader(GameRenderer::getPositionColorShader)
 
+        // Pass 1: Soft X-ray ghost pass visible through hills/trees
+        RenderSystem.disableDepthTest()
+        drawRouteGeometry(matrix, wps, preview, alphaScale = 0.24f)
+
+        // Pass 2: Bright depth-tested pass
+        RenderSystem.enableDepthTest()
+        drawRouteGeometry(matrix, wps, preview, alphaScale = 0.88f)
+
+        RenderSystem.enableCull()
+        RenderSystem.disableBlend()
+    }
+
+    private fun drawRouteGeometry(
+        matrix: Matrix4f,
+        wps: List<net.minecraft.core.BlockPos>,
+        preview: com.terrapaver.network.TerraPaverNet.S2CRoutePreview?,
+        alphaScale: Float
+    ) {
         val builder = Tesselator.getInstance().begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR)
         var hasVerts = false
 
         for (i in wps.indices) {
             val wp = wps[i]
             val (r, g, b) = when {
-                i == 0 -> Triple(0.10f, 0.45f, 0.91f) // Start: Blue
-                i == wps.lastIndex -> Triple(0.95f, 0.35f, 0.18f) // End: Coral Red
-                else -> Triple(0.98f, 0.74f, 0.05f) // Intermediate waypoints: Gold
+                i == 0 -> Triple(0.10f, 0.45f, 0.91f)
+                i == wps.lastIndex -> Triple(0.95f, 0.35f, 0.18f)
+                else -> Triple(0.98f, 0.74f, 0.05f)
             }
-            drawMarkerPillar(builder, matrix, wp.x + 0.5f, wp.y + 1.0f, wp.z + 0.5f, 0.20f, 3.2f, r, g, b, 0.88f)
+            drawMarkerPillar(builder, matrix, wp.x + 0.5f, wp.y + 1.0f, wp.z + 0.5f, 0.22f, 3.6f, r, g, b, alphaScale)
+            if (i + 1 < wps.size) {
+                val nx = wps[i + 1]
+                drawLineRibbon(
+                    builder, matrix,
+                    wp.x + 0.5f, wp.y + 1.35f, wp.z + 0.5f,
+                    nx.x + 0.5f, nx.y + 1.35f, nx.z + 0.5f,
+                    0.12f, 0.25f, 0.68f, 0.96f, alphaScale * 0.75f
+                )
+            }
             hasVerts = true
         }
 
@@ -54,7 +82,7 @@ object RoutePreviewRenderer {
                     StationType.CUT.code -> Triple(0.96f, 0.65f, 0.15f)
                     else -> Triple(0.18f, 0.82f, 0.42f)
                 }
-                drawMarkerPillar(builder, matrix, px, py, pz, 0.20f, 0.45f, r, g, b, 0.72f)
+                drawMarkerPillar(builder, matrix, px, py, pz, 0.20f, 0.45f, r, g, b, alphaScale * 0.82f)
                 hasVerts = true
             }
         }
@@ -65,13 +93,27 @@ object RoutePreviewRenderer {
                 BufferUploader.drawWithShader(mesh)
             }
         }
+    }
 
-        RenderSystem.enableCull()
-        RenderSystem.disableBlend()
+    private fun drawLineRibbon(
+        bb: BufferBuilder, m: Matrix4f,
+        x0: Float, y0: Float, z0: Float,
+        x1: Float, y1: Float, z1: Float,
+        halfW: Float, r: Float, g: Float, b: Float, a: Float
+    ) {
+        val dx = x1 - x0
+        val dz = z1 - z0
+        val len = hypot(dx, dz).coerceAtLeast(0.001f)
+        val px = (-dz / len) * halfW
+        val pz = (dx / len) * halfW
+        bb.addVertex(m, x0 - px, y0, z0 - pz).setColor(r, g, b, a)
+        bb.addVertex(m, x0 + px, y0, z0 + pz).setColor(r, g, b, a)
+        bb.addVertex(m, x1 + px, y1, z1 + pz).setColor(r, g, b, a)
+        bb.addVertex(m, x1 - px, y1, z1 - pz).setColor(r, g, b, a)
     }
 
     private fun drawMarkerPillar(
-        bb: com.mojang.blaze3d.vertex.BufferBuilder,
+        bb: BufferBuilder,
         m: Matrix4f,
         cx: Float, y0: Float, cz: Float,
         halfW: Float, height: Float,
