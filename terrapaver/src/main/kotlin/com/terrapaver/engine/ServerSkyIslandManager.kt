@@ -685,7 +685,7 @@ object ServerSkyIslandManager {
             for (y in loY..hiY) {
                 mut.set(wx, y, wz)
                 val st = level.getBlockState(mut)
-                if (st.isAir) continue
+                if (st.isAir || !st.fluidState.isEmpty) continue
                 val b = st.block
 
                 if (b is DoublePlantBlock) {

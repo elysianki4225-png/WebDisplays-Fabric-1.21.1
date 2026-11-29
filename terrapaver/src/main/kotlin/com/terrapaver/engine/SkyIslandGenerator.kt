@@ -124,7 +124,12 @@ object SkyIslandGenerator {
         val structPlank: BlockState,
         val structFence: BlockState,
         val structLight: BlockState,
-        val wildlife: List<EntityType<*>>
+        val wildlife: List<EntityType<*>>,
+        val allowWater: Boolean = true,
+        val allowHanging: Boolean = true,
+        val isOceanBasin: Boolean = false,
+        val snowCover: Boolean = false,
+        val subThickness: Int = 2
     )
 
     private data class IslandLobe(
@@ -551,8 +556,16 @@ object SkyIslandGenerator {
             )
             val cliffExposed = maxSlope >= 3 || (isRimEdge && maxSlope >= 2)
             val minNeighborTop = minOf(nTop ?: bestColTop, sTop ?: bestColTop, wTop ?: bestColTop, eTop ?: bestColTop)
-            val soilDepth = if (cliffExposed) 0 else (2 + (fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 2.4).roundToInt()).coerceIn(2, 4)
+            val soilDepth = when {
+                prof.subThickness <= 0 -> 0
+                cliffExposed -> 0
+                else -> (prof.subThickness + (fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 1.6).roundToInt()).coerceIn(prof.subThickness, prof.subThickness + 2)
+            }
             val patchNoise = fbm2d(seed + 419L, wx * 0.16, wz * 0.16, 2)
+            val isEndOrVoid = prof.archetype == BiomeArchetype.END || prof.archetype == BiomeArchetype.THE_VOID
+            val isNether = prof.archetype == BiomeArchetype.NETHER_WASTES || prof.archetype == BiomeArchetype.NETHER_CRIMSON ||
+                prof.archetype == BiomeArchetype.NETHER_WARPED || prof.archetype == BiomeArchetype.NETHER_SOUL_VALLEY ||
+                prof.archetype == BiomeArchetype.NETHER_BASALT
 
             for (wy in bestColBot..bestColTop) {
                 val depthFromTop = bestColTop - wy
@@ -566,7 +579,7 @@ object SkyIslandGenerator {
                     val spagB = abs(caveSpaghettiNoise.getValue(wx + 73.0, wy + 19.0, wz - 41.0))
                     val isSpaghetti = spagA < 0.082 && spagB < 0.082
                     if (cheese > 0.49 || isSpaghetti) {
-                        if (cheese > 0.66 && rng.nextInt(24) == 0) {
+                        if (!isEndOrVoid && !isNether && cheese > 0.68 && rng.nextInt(36) == 0) {
                             stage0[BlockPos(wx, wy, wz)] = Blocks.AMETHYST_BLOCK.defaultBlockState()
                         }
                         continue
@@ -591,13 +604,15 @@ object SkyIslandGenerator {
                             prof.subBlock
                         }
                     }
+                    (prof.archetype == BiomeArchetype.DESERT || prof.archetype == BiomeArchetype.BEACH) &&
+                        depthFromTop in (soilDepth + 1)..(soilDepth + 3) -> Blocks.SANDSTONE.defaultBlockState()
+                    (prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) &&
+                        depthFromTop <= 8 -> badlandsStrata(wy)
                     else -> {
                         val strata = valueNoise3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08)
-                        if ((prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) && depthFromTop <= 8) {
-                            badlandsStrata(wy)
-                        } else if (depthFromTop >= 14) {
+                        if (depthFromTop >= 22) {
                             prof.lowerCoreBlock
-                        } else if (strata < 0.28) {
+                        } else if (prof.accentRock != prof.deepBlock && strata < 0.22) {
                             prof.accentRock
                         } else {
                             prof.deepBlock
@@ -607,7 +622,11 @@ object SkyIslandGenerator {
 
                 // Never place unsupported gravity blocks (sand/red sand/gravel) at bottom of a column where they would fall & drop items!
                 if (wy == bestColBot && block.block is FallingBlock) {
-                    block = if (prof.subBlock.block is FallingBlock) prof.deepBlock else prof.subBlock
+                    block = when {
+                        prof.archetype == BiomeArchetype.DESERT || prof.archetype == BiomeArchetype.BEACH -> Blocks.SANDSTONE.defaultBlockState()
+                        prof.subBlock.block is FallingBlock -> prof.deepBlock
+                        else -> prof.subBlock
+                    }
                 }
 
                 stage0[BlockPos(wx, wy, wz)] = block
@@ -632,98 +651,48 @@ object SkyIslandGenerator {
             safeDecor("ringCore") { buildFloatingRingCore(center, prof1, stage0, stage1) }
         }
 
-        // Reserve structure / ruin sites across the whole island AND accompanying satellites (0..2 sites)
+        // Ruins & bridges are disabled per user request; keep empty footprints
         val structFootprint = HashSet<Long>()
-        val ruinSites = if (cfg.includeVanillaRuin) {
-            findRandomRuinSites(center, topGrid, profileGrid, lobeGrid, lobes, prof1, cfg.radius, rng)
-        } else {
-            emptyList()
-        }
+        val ruinSites = emptyList<RuinSite>()
         val fallbackRuin0 = LinkedHashMap<BlockPos, BlockState>()
         val fallbackRuin1 = LinkedHashMap<BlockPos, BlockState>()
         val fallbackRuin2 = LinkedHashMap<BlockPos, BlockState>()
-        safeDecor("structure") {
-            if (cfg.includeVanillaRuin && ruinSites.isNotEmpty()) {
-                for ((idx, site) in ruinSites.withIndex()) {
-                    val padR = min(5, max(3, site.maxFootprint / 3))
-                    for (dx in -padR..padR) {
-                        for (dz in -padR..padR) {
-                            val wx = site.anchorTop.x + dx
-                            val wz = site.anchorTop.z + dz
-                            if (topGrid.containsKey(packXZ(wx, wz))) {
-                                structFootprint.add(packXZ(wx, wz))
-                            }
-                        }
-                    }
-                    if (idx == 0) {
-                        val fbType = if (cfg.structureType != SkyStructureType.NONE) cfg.structureType else SkyStructureType.SHRINE
-                        buildMiniStructure(site.anchorTop, fbType, topGrid, prof1, fallbackRuin0, fallbackRuin1, fallbackRuin2, HashSet(), Random(seed + 404L))
-                    }
-                }
-            } else if (!cfg.includeVanillaRuin && cfg.structureType != SkyStructureType.NONE) {
-                val sites = findRandomRuinSites(center, topGrid, profileGrid, lobeGrid, lobes, prof1, cfg.radius, rng, forceAtLeastOne = true)
-                for ((idx, site) in sites.withIndex()) {
-                    val stType = if (idx == 0) cfg.structureType else SkyStructureType.CAMP
-                    buildMiniStructure(site.anchorTop, stType, topGrid, prof1, stage0, stage1, stage2, structFootprint, rng)
-                }
-            }
-        }
 
-        // Carve varied water features (0..3 random-shaped ponds across main island & satellite islands!)
+        // Carve varied water features OR full flooded ocean basins (skipped entirely in End/Void/Nether where allowWater=false)
         val waterFootprint = HashSet<Long>()
         safeDecor("water") {
-            if (cfg.shape == SkyIslandShape.CRATER_LAKE && cfg.generateWaterFeature) {
-                for ((key, topY) in topGrid) {
-                    if (structFootprint.contains(key)) continue
-                    val li = lobeGrid[key]
-                    if (li != null && lobes[li].isSatellite) continue
-                    val wx = (key shr 32).toInt()
-                    val wz = key.toInt()
-                    val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
-                    if (dist < rMax * 0.56 && topY < craterPoolWaterY) {
-                        for (wy in (topY + 1)..min(maxWorldY, craterPoolWaterY)) {
-                            stage1[BlockPos(wx, wy, wz)] = prof1.fluidBlock
+            if (prof1.allowWater && cfg.generateWaterFeature) {
+                if (prof1.isOceanBasin) {
+                    buildOceanBasin(center, lobes, lobeGrid, minWorldY, maxWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
+                } else if (cfg.shape == SkyIslandShape.CRATER_LAKE) {
+                    for ((key, topY) in topGrid) {
+                        if (structFootprint.contains(key)) continue
+                        val li = lobeGrid[key]
+                        if (li != null && lobes[li].isSatellite) continue
+                        val wx = (key shr 32).toInt()
+                        val wz = key.toInt()
+                        val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
+                        if (dist < rMax * 0.56 && topY < craterPoolWaterY) {
+                            for (wy in (topY + 1)..min(maxWorldY, craterPoolWaterY)) {
+                                stage1[BlockPos(wx, wy, wz)] = prof1.fluidBlock
+                            }
+                            stage0[BlockPos(wx, topY, wz)] = if (prof1.subBlock.block is FallingBlock) prof1.deepBlock else prof1.subBlock
+                            waterFootprint.add(key)
                         }
-                        stage0[BlockPos(wx, topY, wz)] = if (prof1.subBlock.block is FallingBlock) prof1.deepBlock else prof1.subBlock
-                        waterFootprint.add(key)
                     }
+                    carveNaturalWaterFeatures(center, rMax, lobes, true, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
+                } else {
+                    carveNaturalWaterFeatures(center, rMax, lobes, false, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
                 }
-                carveNaturalWaterFeatures(center, rMax, lobes, true, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
-            } else if (cfg.generateWaterFeature) {
-                carveNaturalWaterFeatures(center, rMax, lobes, false, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
-            }
 
-            if (cfg.generateWaterFeature && cfg.skyWaterfall) {
-                buildSkyWaterfall(center, rMax, cfg.waterfallFreefall, minWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
-            }
-        }
-
-        // Build bridges AFTER ruins & water so bridges strictly span open air between clear rim landings
-        if (cfg.generateBridges && lobes.size >= 2) {
-            safeDecor("bridges") {
-                for (i in 1 until lobes.size) {
-                    val sat = lobes[i]
-                    if (!sat.isSatellite) continue
-                    if (cfg.shape != SkyIslandShape.ARCHIPELAGO && rng.nextDouble() > 0.55) continue
-                    val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
-                    val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
-                    if (pA != null && pB != null) {
-                        val gapDist = hypot((pB.x - pA.x).toDouble(), (pB.z - pA.z).toDouble())
-                        val kA = packXZ(pA.x, pA.z)
-                        val kB = packXZ(pB.x, pB.z)
-                        if (gapDist >= 4.0 &&
-                            !hasNearbyWater(kA, structFootprint, 3) && !hasNearbyWater(kB, structFootprint, 3) &&
-                            !hasNearbyWater(kA, waterFootprint, 2) && !hasNearbyWater(kB, waterFootprint, 2)
-                        ) {
-                            buildSkyBridge(pA, pB, prof1, topGrid, structFootprint, stage0, stage1)
-                        }
-                    }
+                if (cfg.skyWaterfall) {
+                    buildSkyWaterfall(center, rMax, cfg.waterfallFreefall, minWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
                 }
             }
         }
 
-        // Build physically-supported underside hanging details AFTER terrain & water carving
-        if (cfg.generateHangingDetails) {
+        // Build physically-supported underside hanging details AFTER terrain & water carving (respecting biome allowHanging)
+        if (cfg.generateHangingDetails && prof1.allowHanging) {
             safeDecor("hanging") {
                 buildHangingDetails(center, minWorldY, botGrid, profileGrid, stage0, stage1, stage2, rng)
             }
@@ -893,24 +862,21 @@ object SkyIslandGenerator {
         if (cliffExposed) {
             return when (prof.archetype) {
                 BiomeArchetype.BADLANDS, BiomeArchetype.WOODED_BADLANDS -> Blocks.TERRACOTTA.defaultBlockState()
-                BiomeArchetype.DESERT -> Blocks.SANDSTONE.defaultBlockState()
-                BiomeArchetype.SNOWY_PEAK -> if (patchNoise > 0.58) Blocks.PACKED_ICE.defaultBlockState() else if (patchNoise < 0.25) Blocks.CALCITE.defaultBlockState() else Blocks.STONE.defaultBlockState()
+                BiomeArchetype.DESERT, BiomeArchetype.BEACH -> Blocks.SANDSTONE.defaultBlockState()
+                BiomeArchetype.SNOWY_PEAK -> if (patchNoise > 0.58) Blocks.PACKED_ICE.defaultBlockState() else Blocks.STONE.defaultBlockState()
                 BiomeArchetype.NETHER_CRIMSON, BiomeArchetype.NETHER_WARPED, BiomeArchetype.NETHER_WASTES -> prof.subBlock
-                else -> if (patchNoise < 0.35) prof.accentRock else prof.deepBlock
+                else -> if (prof.accentRock != prof.deepBlock && patchNoise < 0.30) prof.accentRock else prof.deepBlock
             }
         }
         return when (prof.archetype) {
             BiomeArchetype.SNOWY_PEAK -> when {
                 patchNoise > 0.72 -> Blocks.PACKED_ICE.defaultBlockState()
-                patchNoise < 0.20 -> Blocks.STONE.defaultBlockState()
+                patchNoise < 0.22 -> Blocks.STONE.defaultBlockState()
                 else -> Blocks.SNOW_BLOCK.defaultBlockState()
             }
-            BiomeArchetype.SNOWY_TAIGA, BiomeArchetype.SNOWY_PLAINS -> if (patchNoise < 0.24) Blocks.GRASS_BLOCK.defaultBlockState() else prof.topBlock
-            BiomeArchetype.OLD_GROWTH_TAIGA -> if (patchNoise > 0.62) Blocks.PODZOL.defaultBlockState() else if (patchNoise < 0.28) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
-            BiomeArchetype.TAIGA, BiomeArchetype.DARK_FOREST -> if (patchNoise > 0.72) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
-            BiomeArchetype.WINDSWEPT_SAVANNA -> if (patchNoise > 0.65) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
+            BiomeArchetype.OLD_GROWTH_TAIGA -> if (patchNoise > 0.52) Blocks.PODZOL.defaultBlockState() else if (patchNoise < 0.26) Blocks.COARSE_DIRT.defaultBlockState() else Blocks.GRASS_BLOCK.defaultBlockState()
+            BiomeArchetype.WINDSWEPT_SAVANNA -> if (patchNoise > 0.62) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
             BiomeArchetype.WOODED_BADLANDS -> if (relY >= 2) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
-            BiomeArchetype.CHERRY, BiomeArchetype.MEADOW -> if (patchNoise < 0.14) Blocks.MOSS_BLOCK.defaultBlockState() else prof.topBlock
             else -> prof.topBlock
         }
     }
@@ -1233,7 +1199,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1251,10 +1217,10 @@ object SkyIslandGenerator {
             BiomeArchetype.SNOWY_PEAK -> BiomeProfile(
                 arch,
                 Blocks.SNOW_BLOCK.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
+                Blocks.SNOW_BLOCK.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CALCITE.defaultBlockState(),
+                Blocks.PACKED_ICE.defaultBlockState(),
                 overworldOres + Blocks.DIAMOND_ORE.defaultBlockState(),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.ICE.defaultBlockState(),
@@ -1267,15 +1233,17 @@ object SkyIslandGenerator {
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.SPRUCE_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.GOAT, EntityType.FOX, EntityType.RABBIT)
+                listOf(EntityType.GOAT, EntityType.FOX, EntityType.RABBIT),
+                snowCover = true,
+                subThickness = 1
             )
             BiomeArchetype.DESERT -> BiomeProfile(
                 arch,
                 Blocks.SAND.defaultBlockState(),
-                Blocks.SANDSTONE.defaultBlockState(),
-                Blocks.SANDSTONE.defaultBlockState(),
+                Blocks.SAND.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
-                Blocks.CUT_SANDSTONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1288,15 +1256,17 @@ object SkyIslandGenerator {
                 Blocks.SANDSTONE.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.CAMEL, EntityType.RABBIT)
+                listOf(EntityType.CAMEL, EntityType.RABBIT),
+                allowHanging = false,
+                subThickness = 2
             )
             BiomeArchetype.BADLANDS -> BiomeProfile(
                 arch,
                 Blocks.RED_SAND.defaultBlockState(),
-                Blocks.ORANGE_TERRACOTTA.defaultBlockState(),
                 Blocks.TERRACOTTA.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.YELLOW_TERRACOTTA.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 listOf(Blocks.GOLD_ORE.defaultBlockState(), Blocks.COPPER_ORE.defaultBlockState()),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1309,13 +1279,15 @@ object SkyIslandGenerator {
                 Blocks.ACACIA_PLANKS.defaultBlockState(),
                 Blocks.ACACIA_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.ARMADILLO, EntityType.RABBIT)
+                listOf(EntityType.ARMADILLO, EntityType.RABBIT),
+                allowHanging = false,
+                subThickness = 8
             )
             BiomeArchetype.JUNGLE -> BiomeProfile(
                 arch,
                 Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.PODZOL.defaultBlockState(),
-                Blocks.MOSSY_COBBLESTONE.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 overworldOres,
@@ -1335,10 +1307,10 @@ object SkyIslandGenerator {
             BiomeArchetype.SWAMP -> BiomeProfile(
                 arch,
                 Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.MUD.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CLAY.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1359,7 +1331,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1378,9 +1350,9 @@ object SkyIslandGenerator {
                 arch,
                 Blocks.MOSS_BLOCK.defaultBlockState(),
                 Blocks.CLAY.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.TUFF.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres + Blocks.DIAMOND_ORE.defaultBlockState(),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1393,7 +1365,8 @@ object SkyIslandGenerator {
                 Blocks.OAK_PLANKS.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.SEA_LANTERN.defaultBlockState(),
-                listOf(EntityType.AXOLOTL, EntityType.GLOW_SQUID)
+                listOf(EntityType.AXOLOTL, EntityType.GLOW_SQUID),
+                subThickness = 1
             )
             BiomeArchetype.DEEP_DARK -> BiomeProfile(
                 arch,
@@ -1401,7 +1374,7 @@ object SkyIslandGenerator {
                 Blocks.DEEPSLATE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.TUFF.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
                 listOf(Blocks.DIAMOND_ORE.defaultBlockState(), Blocks.EMERALD_ORE.defaultBlockState()),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.TINTED_GLASS.defaultBlockState(),
@@ -1414,15 +1387,17 @@ object SkyIslandGenerator {
                 Blocks.DARK_OAK_PLANKS.defaultBlockState(),
                 Blocks.DARK_OAK_FENCE.defaultBlockState(),
                 Blocks.SOUL_LANTERN.defaultBlockState(),
-                emptyList()
+                emptyList(),
+                allowHanging = false,
+                subThickness = 1
             )
             BiomeArchetype.NETHER_CRIMSON -> BiomeProfile(
                 arch,
                 Blocks.CRIMSON_NYLIUM.defaultBlockState(),
                 Blocks.NETHERRACK.defaultBlockState(),
-                Blocks.BLACKSTONE.defaultBlockState(),
-                Blocks.BASALT.defaultBlockState(),
-                Blocks.BASALT.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
                 netherOres,
                 Blocks.LAVA.defaultBlockState(),
                 Blocks.ORANGE_STAINED_GLASS.defaultBlockState(),
@@ -1435,15 +1410,18 @@ object SkyIslandGenerator {
                 Blocks.CRIMSON_PLANKS.defaultBlockState(),
                 Blocks.CRIMSON_FENCE.defaultBlockState(),
                 Blocks.SHROOMLIGHT.defaultBlockState(),
-                listOf(EntityType.STRIDER, EntityType.PIGLIN)
+                listOf(EntityType.STRIDER, EntityType.PIGLIN),
+                allowWater = false,
+                allowHanging = true,
+                subThickness = 0
             )
             BiomeArchetype.NETHER_WARPED -> BiomeProfile(
                 arch,
                 Blocks.WARPED_NYLIUM.defaultBlockState(),
                 Blocks.NETHERRACK.defaultBlockState(),
-                Blocks.BLACKSTONE.defaultBlockState(),
-                Blocks.BASALT.defaultBlockState(),
-                Blocks.BASALT.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
                 netherOres,
                 Blocks.LAVA.defaultBlockState(),
                 Blocks.CYAN_STAINED_GLASS.defaultBlockState(),
@@ -1456,57 +1434,66 @@ object SkyIslandGenerator {
                 Blocks.WARPED_PLANKS.defaultBlockState(),
                 Blocks.WARPED_FENCE.defaultBlockState(),
                 Blocks.SHROOMLIGHT.defaultBlockState(),
-                listOf(EntityType.STRIDER, EntityType.ENDERMAN)
+                listOf(EntityType.STRIDER, EntityType.ENDERMAN),
+                allowWater = false,
+                allowHanging = true,
+                subThickness = 0
             )
             BiomeArchetype.NETHER_BASALT -> BiomeProfile(
                 arch,
                 Blocks.BASALT.defaultBlockState(),
                 Blocks.BLACKSTONE.defaultBlockState(),
                 Blocks.NETHERRACK.defaultBlockState(),
-                Blocks.BLACKSTONE.defaultBlockState(),
-                Blocks.MAGMA_BLOCK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.BASALT.defaultBlockState(),
                 netherOres,
                 Blocks.LAVA.defaultBlockState(),
                 Blocks.ORANGE_STAINED_GLASS.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                listOf(Blocks.SOUL_FIRE.defaultBlockState()),
+                emptyList(),
                 emptyList(),
                 Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState(),
                 Blocks.GILDED_BLACKSTONE.defaultBlockState(),
                 Blocks.BLACKSTONE.defaultBlockState(),
                 Blocks.NETHER_BRICK_FENCE.defaultBlockState(),
                 Blocks.SOUL_LANTERN.defaultBlockState(),
-                listOf(EntityType.STRIDER)
+                listOf(EntityType.STRIDER),
+                allowWater = false,
+                allowHanging = false,
+                subThickness = 2
             )
             BiomeArchetype.END -> BiomeProfile(
                 arch,
                 Blocks.END_STONE.defaultBlockState(),
                 Blocks.END_STONE.defaultBlockState(),
-                Blocks.OBSIDIAN.defaultBlockState(),
-                Blocks.OBSIDIAN.defaultBlockState(),
-                Blocks.PURPUR_BLOCK.defaultBlockState(),
-                listOf(Blocks.AMETHYST_BLOCK.defaultBlockState()),
-                Blocks.WATER.defaultBlockState(),
-                Blocks.PURPLE_STAINED_GLASS.defaultBlockState(),
-                Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                Blocks.POINTED_DRIPSTONE.defaultBlockState(),
+                Blocks.END_STONE.defaultBlockState(),
+                Blocks.END_STONE.defaultBlockState(),
+                Blocks.END_STONE.defaultBlockState(),
+                emptyList(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
                 emptyList(),
                 emptyList(),
                 Blocks.END_STONE_BRICKS.defaultBlockState(),
-                Blocks.PURPUR_BLOCK.defaultBlockState(),
-                Blocks.PURPUR_PILLAR.defaultBlockState(),
-                Blocks.BLACKSTONE_WALL.defaultBlockState(),
-                Blocks.SEA_LANTERN.defaultBlockState(),
-                listOf(EntityType.ENDERMAN)
+                Blocks.END_STONE.defaultBlockState(),
+                Blocks.END_STONE.defaultBlockState(),
+                Blocks.END_STONE_BRICK_WALL.defaultBlockState(),
+                Blocks.END_ROD.defaultBlockState(),
+                listOf(EntityType.ENDERMAN),
+                allowWater = false,
+                allowHanging = false,
+                subThickness = 0
             )
             BiomeArchetype.TAIGA -> BiomeProfile(
                 arch,
-                Blocks.PODZOL.defaultBlockState(),
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1527,7 +1514,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.DIORITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1545,10 +1532,10 @@ object SkyIslandGenerator {
             BiomeArchetype.SAVANNA -> BiomeProfile(
                 arch,
                 Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.GRANITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1557,7 +1544,7 @@ object SkyIslandGenerator {
                 listOf(Blocks.SHORT_GRASS.defaultBlockState()),
                 listOf(Blocks.POPPY.defaultBlockState(), Blocks.DANDELION.defaultBlockState()),
                 Blocks.STONE_BRICKS.defaultBlockState(),
-                Blocks.GRANITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.ACACIA_PLANKS.defaultBlockState(),
                 Blocks.ACACIA_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
@@ -1569,7 +1556,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1590,7 +1577,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1611,7 +1598,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CALCITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres + Blocks.EMERALD_ORE.defaultBlockState(),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1632,7 +1619,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1655,10 +1642,10 @@ object SkyIslandGenerator {
             BiomeArchetype.DARK_FOREST -> BiomeProfile(
                 arch,
                 Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.COBBLESTONE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1676,10 +1663,10 @@ object SkyIslandGenerator {
             BiomeArchetype.OLD_GROWTH_TAIGA -> BiomeProfile(
                 arch,
                 Blocks.PODZOL.defaultBlockState(),
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.MOSSY_COBBLESTONE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1696,11 +1683,11 @@ object SkyIslandGenerator {
             )
             BiomeArchetype.SNOWY_TAIGA, BiomeArchetype.SNOWY_PLAINS -> BiomeProfile(
                 arch,
-                Blocks.SNOW_BLOCK.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(),
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.ICE.defaultBlockState(),
@@ -1713,18 +1700,19 @@ object SkyIslandGenerator {
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.SPRUCE_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.FOX, EntityType.RABBIT, EntityType.POLAR_BEAR)
+                listOf(EntityType.FOX, EntityType.RABBIT, EntityType.POLAR_BEAR),
+                snowCover = true
             )
             BiomeArchetype.ICE_SPIKES -> BiomeProfile(
                 arch,
                 Blocks.SNOW_BLOCK.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
-                Blocks.BLUE_ICE.defaultBlockState(),
-                Blocks.BLUE_ICE.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
+                Blocks.WATER.defaultBlockState(),
                 Blocks.ICE.defaultBlockState(),
-                Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 listOf(Blocks.SNOW.defaultBlockState()),
@@ -1734,15 +1722,17 @@ object SkyIslandGenerator {
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.SPRUCE_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.POLAR_BEAR, EntityType.RABBIT)
+                listOf(EntityType.POLAR_BEAR, EntityType.RABBIT),
+                snowCover = true,
+                subThickness = 2
             )
             BiomeArchetype.STONY_PEAK, BiomeArchetype.STONY_GRAVEL -> BiomeProfile(
                 arch,
                 if (arch == BiomeArchetype.STONY_GRAVEL) Blocks.GRAVEL.defaultBlockState() else Blocks.STONE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CALCITE.defaultBlockState(),
+                if (arch == BiomeArchetype.STONY_PEAK) Blocks.CALCITE.defaultBlockState() else Blocks.STONE.defaultBlockState(),
                 overworldOres + Blocks.EMERALD_ORE.defaultBlockState(),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1755,15 +1745,16 @@ object SkyIslandGenerator {
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.COBBLESTONE_WALL.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.GOAT, EntityType.LLAMA)
+                listOf(EntityType.GOAT, EntityType.LLAMA),
+                subThickness = 1
             )
             BiomeArchetype.WINDSWEPT_SAVANNA -> BiomeProfile(
                 arch,
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
-                Blocks.TERRACOTTA.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.GRANITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1772,7 +1763,7 @@ object SkyIslandGenerator {
                 listOf(Blocks.SHORT_GRASS.defaultBlockState()),
                 listOf(Blocks.POPPY.defaultBlockState()),
                 Blocks.STONE_BRICKS.defaultBlockState(),
-                Blocks.TERRACOTTA.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.ACACIA_PLANKS.defaultBlockState(),
                 Blocks.ACACIA_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
@@ -1780,11 +1771,11 @@ object SkyIslandGenerator {
             )
             BiomeArchetype.WOODED_BADLANDS -> BiomeProfile(
                 arch,
-                Blocks.COARSE_DIRT.defaultBlockState(),
+                Blocks.RED_SAND.defaultBlockState(),
                 Blocks.TERRACOTTA.defaultBlockState(),
-                Blocks.TERRACOTTA.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ORANGE_TERRACOTTA.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 listOf(Blocks.GOLD_ORE.defaultBlockState(), Blocks.COPPER_ORE.defaultBlockState()),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1797,13 +1788,15 @@ object SkyIslandGenerator {
                 Blocks.OAK_PLANKS.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.ARMADILLO, EntityType.RABBIT)
+                listOf(EntityType.ARMADILLO, EntityType.RABBIT),
+                allowHanging = false,
+                subThickness = 8
             )
             BiomeArchetype.BAMBOO_JUNGLE -> BiomeProfile(
                 arch,
-                Blocks.PODZOL.defaultBlockState(),
                 Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.MOSSY_COBBLESTONE.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 overworldOres,
@@ -1823,10 +1816,10 @@ object SkyIslandGenerator {
             BiomeArchetype.MANGROVE_SWAMP -> BiomeProfile(
                 arch,
                 Blocks.MUD.defaultBlockState(),
-                Blocks.MUDDY_MANGROVE_ROOTS.defaultBlockState(),
+                Blocks.MUD.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CLAY.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1839,15 +1832,16 @@ object SkyIslandGenerator {
                 Blocks.MANGROVE_PLANKS.defaultBlockState(),
                 Blocks.MANGROVE_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.FROG)
+                listOf(EntityType.FROG),
+                subThickness = 3
             )
             BiomeArchetype.DRIPSTONE_CAVE -> BiomeProfile(
                 arch,
-                Blocks.DRIPSTONE_BLOCK.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.CALCITE.defaultBlockState(),
+                Blocks.DRIPSTONE_BLOCK.defaultBlockState(),
                 listOf(Blocks.COPPER_ORE.defaultBlockState(), Blocks.IRON_ORE.defaultBlockState(), Blocks.GOLD_ORE.defaultBlockState()),
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -1860,57 +1854,107 @@ object SkyIslandGenerator {
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.COBBLESTONE_WALL.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                listOf(EntityType.GLOW_SQUID)
+                listOf(EntityType.GLOW_SQUID),
+                subThickness = 0
             )
-            BiomeArchetype.OCEANIC_TEMPERATE, BiomeArchetype.OCEANIC_COLD, BiomeArchetype.BEACH, BiomeArchetype.RIVER -> BiomeProfile(
+            BiomeArchetype.BEACH -> BiomeProfile(
+                arch,
+                Blocks.SAND.defaultBlockState(),
+                Blocks.SAND.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                overworldOres,
+                Blocks.WATER.defaultBlockState(),
+                Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
+                Blocks.HANGING_ROOTS.defaultBlockState(),
+                Blocks.POINTED_DRIPSTONE.defaultBlockState(),
+                emptyList(),
+                emptyList(),
+                Blocks.STONE_BRICKS.defaultBlockState(),
+                Blocks.SANDSTONE.defaultBlockState(),
+                Blocks.OAK_PLANKS.defaultBlockState(),
+                Blocks.OAK_FENCE.defaultBlockState(),
+                Blocks.LANTERN.defaultBlockState(),
+                listOf(EntityType.TURTLE),
+                subThickness = 2
+            )
+            BiomeArchetype.RIVER -> BiomeProfile(
+                arch,
+                Blocks.GRASS_BLOCK.defaultBlockState(),
+                Blocks.DIRT.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                overworldOres,
+                Blocks.WATER.defaultBlockState(),
+                Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
+                Blocks.VINE.defaultBlockState(),
+                Blocks.HANGING_ROOTS.defaultBlockState(),
+                listOf(Blocks.SHORT_GRASS.defaultBlockState()),
+                emptyList(),
+                Blocks.STONE_BRICKS.defaultBlockState(),
+                Blocks.COBBLESTONE.defaultBlockState(),
+                Blocks.OAK_PLANKS.defaultBlockState(),
+                Blocks.OAK_FENCE.defaultBlockState(),
+                Blocks.LANTERN.defaultBlockState(),
+                listOf(EntityType.SALMON, EntityType.SQUID)
+            )
+            BiomeArchetype.OCEANIC_TEMPERATE, BiomeArchetype.OCEANIC_COLD -> BiomeProfile(
                 arch,
                 if (arch == BiomeArchetype.OCEANIC_COLD) Blocks.GRAVEL.defaultBlockState() else Blocks.SAND.defaultBlockState(),
-                Blocks.SANDSTONE.defaultBlockState(),
-                Blocks.PRISMARINE.defaultBlockState(),
-                Blocks.DARK_PRISMARINE.defaultBlockState(),
-                Blocks.CLAY.defaultBlockState(),
+                if (arch == BiomeArchetype.OCEANIC_COLD) Blocks.GRAVEL.defaultBlockState() else Blocks.SAND.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(),
                 Blocks.VINE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                if (arch == BiomeArchetype.RIVER) listOf(Blocks.SHORT_GRASS.defaultBlockState()) else emptyList(),
+                emptyList(),
                 emptyList(),
                 Blocks.PRISMARINE_BRICKS.defaultBlockState(),
                 Blocks.DARK_PRISMARINE.defaultBlockState(),
                 Blocks.OAK_PLANKS.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.SEA_LANTERN.defaultBlockState(),
-                listOf(EntityType.TURTLE, EntityType.DOLPHIN)
+                listOf(EntityType.DOLPHIN, EntityType.COD, EntityType.SQUID),
+                allowHanging = false,
+                isOceanBasin = true,
+                subThickness = 2
             )
             BiomeArchetype.FROZEN_OCEAN -> BiomeProfile(
                 arch,
-                Blocks.SNOW_BLOCK.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
                 Blocks.GRAVEL.defaultBlockState(),
-                Blocks.BLUE_ICE.defaultBlockState(),
-                Blocks.PACKED_ICE.defaultBlockState(),
+                Blocks.GRAVEL.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.ICE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                listOf(Blocks.SNOW.defaultBlockState()),
+                emptyList(),
                 emptyList(),
                 Blocks.PRISMARINE_BRICKS.defaultBlockState(),
                 Blocks.PACKED_ICE.defaultBlockState(),
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.SPRUCE_FENCE.defaultBlockState(),
                 Blocks.SEA_LANTERN.defaultBlockState(),
-                listOf(EntityType.POLAR_BEAR, EntityType.FOX)
+                listOf(EntityType.POLAR_BEAR, EntityType.SALMON),
+                allowHanging = false,
+                isOceanBasin = true,
+                subThickness = 2
             )
             BiomeArchetype.NETHER_WASTES -> BiomeProfile(
                 arch,
                 Blocks.NETHERRACK.defaultBlockState(),
                 Blocks.NETHERRACK.defaultBlockState(),
-                Blocks.NETHER_BRICKS.defaultBlockState(),
-                Blocks.BLACKSTONE.defaultBlockState(),
-                Blocks.GLOWSTONE.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
                 netherOres,
                 Blocks.LAVA.defaultBlockState(),
                 Blocks.ORANGE_STAINED_GLASS.defaultBlockState(),
@@ -1923,15 +1967,18 @@ object SkyIslandGenerator {
                 Blocks.CRIMSON_PLANKS.defaultBlockState(),
                 Blocks.NETHER_BRICK_FENCE.defaultBlockState(),
                 Blocks.GLOWSTONE.defaultBlockState(),
-                listOf(EntityType.STRIDER, EntityType.PIGLIN)
+                listOf(EntityType.STRIDER, EntityType.PIGLIN),
+                allowWater = false,
+                allowHanging = false,
+                subThickness = 0
             )
             BiomeArchetype.NETHER_SOUL_VALLEY -> BiomeProfile(
                 arch,
                 Blocks.SOUL_SAND.defaultBlockState(),
                 Blocks.SOUL_SOIL.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
+                Blocks.NETHERRACK.defaultBlockState(),
                 Blocks.BASALT.defaultBlockState(),
-                Blocks.BLACKSTONE.defaultBlockState(),
-                Blocks.BONE_BLOCK.defaultBlockState(),
                 netherOres,
                 Blocks.LAVA.defaultBlockState(),
                 Blocks.CYAN_STAINED_GLASS.defaultBlockState(),
@@ -1944,20 +1991,23 @@ object SkyIslandGenerator {
                 Blocks.BLACKSTONE.defaultBlockState(),
                 Blocks.NETHER_BRICK_FENCE.defaultBlockState(),
                 Blocks.SOUL_LANTERN.defaultBlockState(),
-                listOf(EntityType.STRIDER, EntityType.SKELETON)
+                listOf(EntityType.STRIDER, EntityType.SKELETON),
+                allowWater = false,
+                allowHanging = false,
+                subThickness = 3
             )
             BiomeArchetype.THE_VOID -> BiomeProfile(
                 arch,
                 Blocks.STONE.defaultBlockState(),
-                Blocks.COBBLESTONE.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
-                Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 emptyList(),
-                Blocks.WATER.defaultBlockState(),
-                Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
-                Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                Blocks.POINTED_DRIPSTONE.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
+                Blocks.AIR.defaultBlockState(),
                 emptyList(),
                 emptyList(),
                 Blocks.STONE_BRICKS.defaultBlockState(),
@@ -1965,28 +2015,34 @@ object SkyIslandGenerator {
                 Blocks.OAK_PLANKS.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.LANTERN.defaultBlockState(),
-                emptyList()
+                emptyList(),
+                allowWater = false,
+                allowHanging = false,
+                subThickness = 0
             )
             BiomeArchetype.OCEANIC_CORAL -> BiomeProfile(
                 arch,
                 Blocks.SAND.defaultBlockState(),
-                Blocks.SANDSTONE.defaultBlockState(),
-                Blocks.PRISMARINE.defaultBlockState(),
-                Blocks.DARK_PRISMARINE.defaultBlockState(),
-                Blocks.DARK_PRISMARINE.defaultBlockState(),
+                Blocks.SAND.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
+                Blocks.DEEPSLATE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(),
                 Blocks.VINE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                listOf(Blocks.BRAIN_CORAL_BLOCK.defaultBlockState(), Blocks.TUBE_CORAL_BLOCK.defaultBlockState(), Blocks.BUBBLE_CORAL_BLOCK.defaultBlockState()),
+                emptyList(),
                 emptyList(),
                 Blocks.PRISMARINE_BRICKS.defaultBlockState(),
                 Blocks.DARK_PRISMARINE.defaultBlockState(),
                 Blocks.OAK_PLANKS.defaultBlockState(),
                 Blocks.OAK_FENCE.defaultBlockState(),
                 Blocks.SEA_LANTERN.defaultBlockState(),
-                listOf(EntityType.TURTLE)
+                listOf(EntityType.TROPICAL_FISH, EntityType.TURTLE, EntityType.DOLPHIN),
+                allowHanging = false,
+                isOceanBasin = true,
+                subThickness = 2
             )
             BiomeArchetype.FOREST -> BiomeProfile(
                 arch,
@@ -1994,7 +2050,7 @@ object SkyIslandGenerator {
                 Blocks.DIRT.defaultBlockState(),
                 Blocks.STONE.defaultBlockState(),
                 Blocks.DEEPSLATE.defaultBlockState(),
-                Blocks.ANDESITE.defaultBlockState(),
+                Blocks.STONE.defaultBlockState(),
                 overworldOres,
                 Blocks.WATER.defaultBlockState(),
                 Blocks.WHITE_STAINED_GLASS.defaultBlockState(),
@@ -2463,10 +2519,183 @@ object SkyIslandGenerator {
                     if (stage0.containsKey(bankTop) && stage0.containsKey(bankTop.below()) && !stage0.containsKey(bankTop.above()) && rng.nextDouble() < 0.52) {
                         stage0[bankTop] = when {
                             prof.fluidBlock.`is`(Blocks.LAVA) -> prof.accentRock
+                            prof.archetype == BiomeArchetype.MUSHROOM -> prof.topBlock
                             isCold -> Blocks.GRAVEL.defaultBlockState()
                             prof.archetype == BiomeArchetype.MANGROVE_SWAMP || prof.archetype == BiomeArchetype.SWAMP -> Blocks.MUD.defaultBlockState()
                             else -> Blocks.SAND.defaultBlockState()
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun buildOceanBasin(
+        center: BlockPos,
+        lobes: List<IslandLobe>,
+        lobeGrid: Map<Long, Int>,
+        minWorldY: Int,
+        maxWorldY: Int,
+        topGrid: Map<Long, Int>,
+        botGrid: Map<Long, Int>,
+        waterFootprint: MutableSet<Long>,
+        prof: BiomeProfile,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
+        rng: Random
+    ) {
+        val isFrozen = prof.archetype == BiomeArchetype.FROZEN_OCEAN
+        val isCoral = prof.archetype == BiomeArchetype.OCEANIC_CORAL
+        val isCold = prof.archetype == BiomeArchetype.OCEANIC_COLD
+        val oceanSeed = rng.nextLong()
+        val coralBlocks = listOf(
+            Blocks.TUBE_CORAL_BLOCK.defaultBlockState(),
+            Blocks.BRAIN_CORAL_BLOCK.defaultBlockState(),
+            Blocks.BUBBLE_CORAL_BLOCK.defaultBlockState(),
+            Blocks.HORN_CORAL_BLOCK.defaultBlockState(),
+            Blocks.FIRE_CORAL_BLOCK.defaultBlockState()
+        )
+        val coralPlants = listOf(
+            Blocks.TUBE_CORAL.defaultBlockState(),
+            Blocks.BRAIN_CORAL.defaultBlockState(),
+            Blocks.BUBBLE_CORAL.defaultBlockState(),
+            Blocks.HORN_CORAL.defaultBlockState(),
+            Blocks.FIRE_CORAL.defaultBlockState()
+        )
+
+        val colsByLobe = HashMap<Int, ArrayList<Long>>()
+        for ((key, _) in topGrid) {
+            val li = lobeGrid[key] ?: 0
+            colsByLobe.getOrPut(li) { ArrayList() }.add(key)
+        }
+
+        for ((_, lobeCols) in colsByLobe) {
+            if (lobeCols.size < 16) continue
+            val lobeSet = lobeCols.toHashSet()
+            val rimCols = HashSet<Long>()
+            val basinCols = ArrayList<Long>()
+
+            for (key in lobeCols) {
+                val wx = (key shr 32).toInt()
+                val wz = key.toInt()
+                var touchesOutside = false
+                for (ox in -1..1) {
+                    for (oz in -1..1) {
+                        if (ox == 0 && oz == 0) continue
+                        val nk = packXZ(wx + ox, wz + oz)
+                        if (!topGrid.containsKey(nk) || !lobeSet.contains(nk)) {
+                            touchesOutside = true
+                            break
+                        }
+                    }
+                    if (touchesOutside) break
+                }
+                if (touchesOutside) rimCols.add(key) else basinCols.add(key)
+            }
+            if (basinCols.isEmpty() || rimCols.isEmpty()) continue
+
+            val avgRimY = rimCols.map { topGrid[it]!! }.sorted().let { it[it.size / 2] }
+            val oceanWaterY = safeClamp(avgRimY, minWorldY + 5, maxWorldY - 2)
+
+            // Seal the entire perimeter rim at oceanWaterY so ZERO water leaks off the island sides
+            for (key in rimCols) {
+                val wx = (key shr 32).toInt()
+                val wz = key.toInt()
+                val origTop = topGrid[key] ?: oceanWaterY
+                val colBot = botGrid[key] ?: (origTop - 4)
+                val targetRimTop = max(oceanWaterY, min(origTop, oceanWaterY + 1))
+                for (wy in (targetRimTop + 1)..(origTop + 2)) {
+                    stage0.remove(BlockPos(wx, wy, wz))
+                }
+                for (wy in max(minWorldY + 1, min(colBot, oceanWaterY - 4))..targetRimTop) {
+                    val p = BlockPos(wx, wy, wz)
+                    if (!stage0.containsKey(p) || wy >= origTop) {
+                        val b = when {
+                            wy == targetRimTop -> if (isFrozen) Blocks.SNOW_BLOCK.defaultBlockState() else prof.topBlock
+                            wy >= targetRimTop - 2 -> if (prof.subBlock.block is FallingBlock) prof.deepBlock else prof.subBlock
+                            else -> prof.deepBlock
+                        }
+                        stage0[p] = if (wy == colBot && b.block is FallingBlock) prof.deepBlock else b
+                    }
+                }
+            }
+
+            // Flood the interior basin cleanly with varied underwater seabed + marine life
+            for (key in basinCols) {
+                val wx = (key shr 32).toInt()
+                val wz = key.toInt()
+                val origTop = topGrid[key] ?: oceanWaterY
+                val colBot = botGrid[key] ?: (origTop - 6)
+                val bedNoise = fbm2d(oceanSeed, wx * 0.14, wz * 0.14, 3)
+
+                // Tiny emergent sandbar / ice shoal only on rare peaks in large oceans
+                if (basinCols.size > 160 && bedNoise > 0.83) {
+                    val shoalTop = oceanWaterY + 1
+                    for (wy in (shoalTop + 1)..(origTop + 2)) stage0.remove(BlockPos(wx, wy, wz))
+                    for (wy in max(minWorldY + 1, oceanWaterY - 3)..shoalTop) {
+                        val p = BlockPos(wx, wy, wz)
+                        stage0[p] = if (wy == shoalTop) {
+                            if (isFrozen) Blocks.PACKED_ICE.defaultBlockState() else prof.topBlock
+                        } else {
+                            prof.deepBlock
+                        }
+                    }
+                    continue
+                }
+
+                val targetDepth = (2.0 + (1.0 - bedNoise) * 4.5).roundToInt().coerceIn(2, 6)
+                val seabedY = max(minWorldY + 1, max(colBot + 2, oceanWaterY - targetDepth))
+                if (seabedY >= oceanWaterY) continue
+
+                for (wy in (oceanWaterY + 1)..(origTop + 2)) {
+                    stage0.remove(BlockPos(wx, wy, wz))
+                }
+                for (wy in (seabedY + 1)..oceanWaterY) {
+                    val p = BlockPos(wx, wy, wz)
+                    stage0.remove(p)
+                    val freezeTop = isFrozen && wy == oceanWaterY && fbm2d(oceanSeed + 99L, wx * 0.18, wz * 0.18, 2) > 0.50
+                    stage1[p] = if (freezeTop) Blocks.ICE.defaultBlockState() else Blocks.WATER.defaultBlockState()
+                }
+
+                val seabedMat = when {
+                    isCoral && bedNoise < 0.28 && rng.nextDouble() < 0.45 -> coralBlocks[rng.nextInt(coralBlocks.size)]
+                    isCold || isFrozen -> if (bedNoise < 0.35) Blocks.SAND.defaultBlockState() else Blocks.GRAVEL.defaultBlockState()
+                    else -> if (bedNoise < 0.22) Blocks.GRAVEL.defaultBlockState() else if (bedNoise < 0.34) Blocks.CLAY.defaultBlockState() else Blocks.SAND.defaultBlockState()
+                }
+                stage0[BlockPos(wx, seabedY, wz)] = seabedMat
+                // Solid stone support directly beneath falling sand/gravel seabed
+                if (seabedY - 1 >= minWorldY) {
+                    stage0[BlockPos(wx, seabedY - 1, wz)] = prof.deepBlock
+                }
+                waterFootprint.add(key)
+
+                val waterDepth = oceanWaterY - seabedY
+                val surfaceIce = isFrozen && stage1[BlockPos(wx, oceanWaterY, wz)]?.`is`(Blocks.ICE) == true
+                if (!surfaceIce && waterDepth >= 1) {
+                    val floraRoll = rng.nextDouble()
+                    if (isCoral) {
+                        if (floraRoll < 0.14) {
+                            stage2[BlockPos(wx, seabedY + 1, wz)] = coralPlants[rng.nextInt(coralPlants.size)]
+                        } else if (floraRoll < 0.22) {
+                            stage2[BlockPos(wx, seabedY + 1, wz)] = Blocks.SEA_PICKLE.defaultBlockState()
+                        } else if (floraRoll < 0.38) {
+                            stage2[BlockPos(wx, seabedY + 1, wz)] = Blocks.SEAGRASS.defaultBlockState()
+                        }
+                    } else if (!isFrozen) {
+                        if (waterDepth >= 3 && floraRoll < 0.12) {
+                            val kh = rng.nextInt(2, waterDepth).coerceAtMost(waterDepth - 1)
+                            for (ky in 1..kh) {
+                                stage2[BlockPos(wx, seabedY + ky, wz)] = if (ky == kh) Blocks.KELP.defaultBlockState() else Blocks.KELP_PLANT.defaultBlockState()
+                            }
+                        } else if (waterDepth >= 2 && floraRoll < 0.22) {
+                            stage2[BlockPos(wx, seabedY + 1, wz)] = Blocks.TALL_SEAGRASS.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
+                            stage2[BlockPos(wx, seabedY + 2, wz)] = Blocks.TALL_SEAGRASS.defaultBlockState().setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
+                        } else if (floraRoll < 0.44) {
+                            stage2[BlockPos(wx, seabedY + 1, wz)] = Blocks.SEAGRASS.defaultBlockState()
+                        }
+                    } else if (floraRoll < 0.16) {
+                        stage2[BlockPos(wx, seabedY + 1, wz)] = Blocks.SEAGRASS.defaultBlockState()
                     }
                 }
             }
@@ -2711,6 +2940,7 @@ object SkyIslandGenerator {
             val wy = topGrid[key] ?: continue
             val groundState = stage0[BlockPos(wx, wy, wz)] ?: continue
             val prof = profileGrid[key] ?: continue
+            if (prof.isOceanBasin) continue
             val nearWater = hasNearbyWater(key, waterFootprint, 2)
 
             val tooClose = occupiedTrees.any { (tx, tz) -> hypot((wx - tx).toDouble(), (wz - tz).toDouble()) < 4.6 }
@@ -2725,8 +2955,7 @@ object SkyIslandGenerator {
                 BiomeArchetype.DESERT, BiomeArchetype.SAVANNA, BiomeArchetype.WINDSWEPT_SAVANNA,
                 BiomeArchetype.WOODED_BADLANDS, BiomeArchetype.END, BiomeArchetype.DRIPSTONE_CAVE,
                 BiomeArchetype.NETHER_SOUL_VALLEY -> 0.018
-                BiomeArchetype.THE_VOID, BiomeArchetype.BEACH, BiomeArchetype.OCEANIC_TEMPERATE,
-                BiomeArchetype.OCEANIC_COLD, BiomeArchetype.FROZEN_OCEAN -> 0.0
+                BiomeArchetype.THE_VOID, BiomeArchetype.BEACH -> 0.0
                 else -> 0.016
             }
 
@@ -2745,20 +2974,17 @@ object SkyIslandGenerator {
             val wy = topGrid[key] ?: continue
             val groundState = stage0[BlockPos(wx, wy, wz)] ?: continue
             val prof = profileGrid[key] ?: continue
+            if (prof.isOceanBasin) continue
             val p1 = BlockPos(wx, wy + 1, wz)
             val p2 = BlockPos(wx, wy + 2, wz)
             if (stage2.containsKey(p1) || stage0.containsKey(p1)) continue
 
             // Coherent FBM noise clustering for snow blankets & meadow flora (no salt-and-pepper checkerboard!)
             val clusterNoise = fbm2d(seed + 701L, wx * 0.16, wz * 0.16, 2)
-            val isSnowBiome = prof.archetype == BiomeArchetype.SNOWY_PEAK || prof.archetype == BiomeArchetype.SNOWY_TAIGA ||
-                prof.archetype == BiomeArchetype.SNOWY_PLAINS || prof.archetype == BiomeArchetype.ICE_SPIKES
-
-            if (isSnowBiome) {
-                if (clusterNoise > 0.34 && isValidFloraSupport(groundState, Blocks.SNOW.defaultBlockState())) {
+            if (prof.snowCover) {
+                if (isValidFloraSupport(groundState, Blocks.SNOW.defaultBlockState())) {
                     val layers = when {
-                        clusterNoise > 0.68 -> 3
-                        clusterNoise > 0.50 -> 2
+                        clusterNoise > 0.72 -> 2
                         else -> 1
                     }
                     stage2[p1] = Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers)

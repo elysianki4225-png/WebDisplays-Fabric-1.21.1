@@ -6,8 +6,6 @@ import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyIslandShape
 import com.terrapaver.config.SkyPlacementMode
-import com.terrapaver.config.SkyStructureType
-import com.terrapaver.config.SkyVanillaRuinMode
 import com.terrapaver.item.ItemSkyIslandBuilder
 import com.terrapaver.network.TerraPaverNet
 import net.minecraft.client.Minecraft
@@ -644,10 +642,9 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             }
         }
 
-        // Card 2: Water, Sky & Multi-Island Bridges (cascading toggles -> zero dead controls!)
+        // Card 2: Water & Sky
         y += 8
-        val isMultiLobe = cfg.shape == SkyIslandShape.ARCHIPELAGO || cfg.shape == SkyIslandShape.TIERED_TERRACE
-        var waterRows = 3 // Water toggle + Debris + Bridges
+        var waterRows = 2 // Water toggle + Debris
         if (cfg.generateWaterFeature) {
             waterRows++ // Waterfall toggle
             if (cfg.skyWaterfall) waterRows++ // Freefall toggle
@@ -673,69 +670,6 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             }
             drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.debris"), cfg.generateFloatingDebris, true, mouseX, mouseY) {
                 cfg.generateFloatingDebris = !cfg.generateFloatingDebris; save()
-            }
-            ry += 26
-            val bridgeLbl = if (isMultiLobe) I18n.get("terrapaver.island.opt.bridges") else I18n.get("terrapaver.island.opt.bridges_hint")
-            drawToggleRow(g, cx, ry, cw, bridgeLbl, cfg.generateBridges && isMultiLobe, isMultiLobe, mouseX, mouseY) {
-                if (isMultiLobe) {
-                    cfg.generateBridges = !cfg.generateBridges
-                    save()
-                }
-            }
-        }
-
-        // Card 3: Unified Ruins & Architecture Selector (3-way mode: None | Vanilla Biome Ruins | TerraPaver Custom)
-        y += 8
-        val ruinSrcMode = when {
-            cfg.includeVanillaRuin -> 1
-            cfg.structureType != SkyStructureType.NONE -> 2
-            else -> 0
-        }
-        val ruinExtraH = when (ruinSrcMode) {
-            1 -> 60
-            2 -> 60
-            else -> 0
-        }
-        y = drawSectionCard(g, x, y, w, 58 + ruinExtraH) { cx, cy, cw ->
-            drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.ruin_source"))
-            val srcColW = (cw - 12) / 3
-            drawChoiceChip(g, cx, cy + 18, srcColW, 24, I18n.get("terrapaver.island.ruin_src.none"), ruinSrcMode == 0, true, mouseX, mouseY) {
-                cfg.includeVanillaRuin = false
-                cfg.structureType = SkyStructureType.NONE
-                save()
-            }
-            drawChoiceChip(g, cx + srcColW + 6, cy + 18, srcColW, 24, I18n.get("terrapaver.island.ruin_src.vanilla"), ruinSrcMode == 1, true, mouseX, mouseY) {
-                cfg.includeVanillaRuin = true
-                save()
-            }
-            drawChoiceChip(g, cx + (srcColW + 6) * 2, cy + 18, srcColW, 24, I18n.get("terrapaver.island.ruin_src.custom"), ruinSrcMode == 2, true, mouseX, mouseY) {
-                cfg.includeVanillaRuin = false
-                if (cfg.structureType == SkyStructureType.NONE) cfg.structureType = SkyStructureType.SHRINE
-                save()
-            }
-
-            if (ruinSrcMode == 1) {
-                val rModes = SkyVanillaRuinMode.entries
-                val colW = (cw - 12) / 3
-                rModes.forEachIndexed { idx, rm ->
-                    val col = idx % 3
-                    val row = idx / 3
-                    drawChoiceChip(g, cx + col * (colW + 6), cy + 50 + row * 27, colW, 23, I18n.get(rm.key), cfg.vanillaRuinMode == rm, true, mouseX, mouseY) {
-                        cfg.vanillaRuinMode = rm
-                        save()
-                    }
-                }
-            } else if (ruinSrcMode == 2) {
-                val customTypes = SkyStructureType.entries.filter { it != SkyStructureType.NONE }
-                val colW = (cw - 8) / 2
-                customTypes.forEachIndexed { idx, st ->
-                    val col = idx % 2
-                    val row = idx / 2
-                    drawChoiceChip(g, cx + col * (colW + 8), cy + 50 + row * 27, colW, 23, I18n.get(st.key), cfg.structureType == st, true, mouseX, mouseY) {
-                        cfg.structureType = st
-                        save()
-                    }
-                }
             }
         }
 
@@ -833,17 +767,11 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             SkyBiomeMode.FOLLOW_WORLD, SkyBiomeMode.RANDOM_BIOME -> I18n.get(cfg.biomeMode.key)
             SkyBiomeMode.SELECTED -> formatBiomeName(cfg.targetBiome)
         }
-        val ruinLabel = when {
-            cfg.includeVanillaRuin -> I18n.get(cfg.vanillaRuinMode.key)
-            cfg.structureType != SkyStructureType.NONE -> I18n.get(cfg.structureType.key)
-            else -> I18n.get("terrapaver.island.ruin_src.none")
-        }
         val lines = listOf(
             "${I18n.get("terrapaver.island.spec.shape")}: ${I18n.get(cfg.shape.key)}",
             "${I18n.get("terrapaver.island.spec.biome")}: $biomeLabel",
             "${I18n.get("terrapaver.island.spec.size")}: R${cfg.radius} × D${cfg.depth}",
             "${I18n.get("terrapaver.island.spec.isolation")}: $isoText",
-            "${I18n.get("terrapaver.island.spec.ruin")}: $ruinLabel",
             I18n.get("terrapaver.island.persist_note")
         )
         for (l in lines) {

@@ -59,7 +59,7 @@ data class SkyIslandConfig(
     var islandSkyBiomePadding: Int = 22,
     var preserveExistingBlocks: Boolean = true,
     var useVanillaFeatures: Boolean = true,
-    var includeVanillaRuin: Boolean = true,
+    var includeVanillaRuin: Boolean = false,
     var vanillaRuinMode: SkyVanillaRuinMode = SkyVanillaRuinMode.AUTO_MATCH,
     var generateTreesAndFlora: Boolean = true,
     var generateWaterFeature: Boolean = true,
@@ -68,8 +68,8 @@ data class SkyIslandConfig(
     var generateCavesAndOres: Boolean = true,
     var generateHangingDetails: Boolean = true,
     var generateFloatingDebris: Boolean = true,
-    var generateBridges: Boolean = true,
-    var structureType: SkyStructureType = SkyStructureType.SHRINE,
+    var generateBridges: Boolean = false,
+    var structureType: SkyStructureType = SkyStructureType.NONE,
     var spawnWildlife: Boolean = true,
     var buildSpeed: Int = 850,
     var favoriteBiomes: MutableList<String> = mutableListOf(
@@ -91,8 +91,9 @@ data class SkyIslandConfig(
         c.shape = c.shape ?: SkyIslandShape.CLASSIC_CONE
         @Suppress("USELESS_ELVIS")
         c.placementMode = c.placementMode ?: SkyPlacementMode.ABOVE_GROUND
-        @Suppress("USELESS_ELVIS")
-        c.structureType = c.structureType ?: SkyStructureType.SHRINE
+        c.structureType = SkyStructureType.NONE
+        c.includeVanillaRuin = false
+        c.generateBridges = false
         @Suppress("USELESS_ELVIS")
         c.vanillaRuinMode = c.vanillaRuinMode ?: SkyVanillaRuinMode.AUTO_MATCH
         @Suppress("USELESS_ELVIS")
