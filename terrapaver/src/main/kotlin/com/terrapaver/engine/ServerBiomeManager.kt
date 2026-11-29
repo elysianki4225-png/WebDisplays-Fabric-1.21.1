@@ -240,15 +240,16 @@ object ServerBiomeManager {
         val minCz = minZ shr 4
         val maxCz = maxZ shr 4
 
+        val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, (minX + maxX) / 2, (minZ + maxZ) / 2)
         val yLoBound = when (cfg.verticalMode) {
-            BiomeVerticalMode.FULL_HEIGHT -> level.minBuildHeight
-            BiomeVerticalMode.CUSTOM_Y -> max(level.minBuildHeight, cfg.customMinY)
-            BiomeVerticalMode.SURFACE_BAND -> level.minBuildHeight
+            BiomeVerticalMode.FULL_HEIGHT -> effMinY
+            BiomeVerticalMode.CUSTOM_Y -> max(effMinY, cfg.customMinY)
+            BiomeVerticalMode.SURFACE_BAND -> effMinY
         }
         val yHiBound = when (cfg.verticalMode) {
-            BiomeVerticalMode.FULL_HEIGHT -> level.maxBuildHeight - 1
-            BiomeVerticalMode.CUSTOM_Y -> min(level.maxBuildHeight - 1, cfg.customMaxY)
-            BiomeVerticalMode.SURFACE_BAND -> level.maxBuildHeight - 1
+            BiomeVerticalMode.FULL_HEIGHT -> effMaxY - 1
+            BiomeVerticalMode.CUSTOM_Y -> min(effMaxY - 1, cfg.customMaxY)
+            BiomeVerticalMode.SURFACE_BAND -> effMaxY - 1
         }
 
         val modifiedChunks = ArrayList<ChunkAccess>()

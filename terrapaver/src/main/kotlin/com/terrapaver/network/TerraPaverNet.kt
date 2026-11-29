@@ -398,10 +398,17 @@ object TerraPaverNet {
             )
             val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSpawnSkyIsland> = StreamCodec.of(
                 { buf, p ->
-                    buf.writeBlockPos(p.pos)
+                    buf.writeVarInt(p.pos.x)
+                    buf.writeVarInt(p.pos.y)
+                    buf.writeVarInt(p.pos.z)
                     buf.writeUtf(p.configJson, 32767)
                 },
-                { buf -> C2SSpawnSkyIsland(buf.readBlockPos(), buf.readUtf(32767)) }
+                { buf ->
+                    val x = buf.readVarInt()
+                    val y = buf.readVarInt()
+                    val z = buf.readVarInt()
+                    C2SSpawnSkyIsland(BlockPos(x, y, z), buf.readUtf(32767))
+                }
             )
         }
     }

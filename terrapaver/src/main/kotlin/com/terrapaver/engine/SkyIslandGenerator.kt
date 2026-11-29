@@ -14,15 +14,18 @@ import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.tags.BiomeTags
 import net.minecraft.world.entity.EntityType
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DoublePlantBlock
+import net.minecraft.world.level.block.FallingBlock
 import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.PointedDripstoneBlock
 import net.minecraft.world.level.block.VineBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.block.state.properties.DripstoneThickness
+import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.level.levelgen.LegacyRandomSource
 import net.minecraft.world.level.levelgen.synth.NormalNoise
 import java.util.concurrent.CompletableFuture
@@ -43,7 +46,7 @@ import kotlin.random.Random
 
 object SkyIslandGenerator {
     data class PackedPlacement(
-        val posLong: Long,
+        val pos: BlockPos,
         val state: BlockState,
         val stage: Int // 0 = terrain/strata, 1 = fluids/lights, 2 = flora/hanging/decor
     )
@@ -136,6 +139,60 @@ object SkyIslandGenerator {
 
     fun packXZ(x: Int, z: Int): Long = (x.toLong() shl 32) or (z.toLong() and 0xFFFFFFFFL)
 
+    fun safeClamp(v: Int, lo: Int, hi: Int): Int = if (lo <= hi) v.coerceIn(lo, hi) else (lo + hi) / 2
+
+    /**
+     * Detects true runtime build height bounds, supporting vanilla, datapacks, and height-limit-removal/expansion mods.
+     * Note: On ServerLevel, only expands into Y ranges backed by actual chunk section storage so setBlock never fails.
+     */
+    fun detectEffectiveHeightBounds(level: Level, probeX: Int, probeZ: Int): Pair<Int, Int> {
+        val dimType = level.dimensionType()
+        var minY = min(level.minBuildHeight, dimType.minY())
+        var maxY = max(level.maxBuildHeight, dimType.minY() + dimType.height())
+
+        if (level is ServerLevel) {
+            val chunk = level.chunkSource.getChunk(probeX shr 4, probeZ shr 4, ChunkStatus.EMPTY, false)
+            if (chunk != null) {
+                minY = min(minY, chunk.minBuildHeight)
+                maxY = max(maxY, chunk.maxBuildHeight)
+            }
+            // Probe whether a height-mod overrides isOutsideBuildHeight AND chunk.getSectionIndex stays valid
+            if (chunk != null && chunk.sectionsCount > 0) {
+                var up = maxY
+                while (up < maxY + 4096 && !level.isOutsideBuildHeight(BlockPos(probeX, up, probeZ))) {
+                    val secIdx = chunk.getSectionIndex(up)
+                    if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
+                    up += 16
+                }
+                maxY = max(maxY, up)
+                var dn = minY - 16
+                while (dn > minY - 2048 && !level.isOutsideBuildHeight(BlockPos(probeX, dn, probeZ))) {
+                    val secIdx = chunk.getSectionIndex(dn)
+                    if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
+                    dn -= 16
+                }
+                minY = min(minY, dn + 16)
+            }
+        } else {
+            var up = maxY
+            while (up < maxY + 4096 && !level.isOutsideBuildHeight(BlockPos(probeX, up, probeZ))) {
+                up += 64
+            }
+            maxY = max(maxY, up)
+            var dn = minY - 64
+            while (dn > minY - 2048 && !level.isOutsideBuildHeight(BlockPos(probeX, dn, probeZ))) {
+                dn -= 64
+            }
+            minY = min(minY, dn + 64)
+        }
+
+        if (maxY - minY < 16) {
+            minY = level.minBuildHeight
+            maxY = max(level.maxBuildHeight, minY + 64)
+        }
+        return minY to maxY
+    }
+
     fun generatePlanAsync(level: ServerLevel, center: BlockPos, rawCfg: SkyIslandConfig): CompletableFuture<IslandPlan?> {
         val cfg = rawCfg.copySanitized()
         val seed = if (cfg.seed != 0L) cfg.seed else (System.nanoTime() xor (center.asLong() * 0x4F1BBCDCBA74A9D5L))
@@ -153,8 +210,7 @@ object SkyIslandGenerator {
             primaryHolder
         }
 
-        val minBuildY = level.minBuildHeight
-        val maxBuildY = level.maxBuildHeight
+        val (minBuildY, maxBuildY) = detectEffectiveHeightBounds(level, center.x, center.z)
 
         return CompletableFuture.supplyAsync({
             try {
@@ -179,7 +235,7 @@ object SkyIslandGenerator {
         val prof1 = buildProfile(primaryHolder)
         val prof2 = buildProfile(secondaryHolder)
 
-        // Vanilla NormalNoise fields (continental, ridge/erosion, 3D cave cheese/spaghetti, strata)
+        // Vanilla NormalNoise fields (continental, ridge/erosion, 3D cave cheese/spaghetti)
         val contNoise = NormalNoise.create(LegacyRandomSource(seed xor 0x13579BDF13579BDFL), -5, 1.0, 0.85, 0.55, 0.30)
         val ridgeNoiseField = NormalNoise.create(LegacyRandomSource(seed xor 0x2468ACE02468ACE0L), -4, 1.0, 0.70, 0.40)
         val caveCheeseNoise = NormalNoise.create(LegacyRandomSource(seed xor 0x5555AAAA5555AAAAL), -4, 1.0, 0.65, 0.35)
@@ -224,25 +280,28 @@ object SkyIslandGenerator {
         }
 
         val scanExtent = (rMax * 1.45).roundToInt().coerceAtLeast(16)
-        val stage0 = LinkedHashMap<Long, BlockState>(scanExtent * scanExtent * 10)
-        val stage1 = LinkedHashMap<Long, BlockState>(256)
-        val stage2 = LinkedHashMap<Long, BlockState>(1024)
+        val stage0 = LinkedHashMap<BlockPos, BlockState>(scanExtent * scanExtent * 10)
+        val stage1 = LinkedHashMap<BlockPos, BlockState>(256)
+        val stage2 = LinkedHashMap<BlockPos, BlockState>(1024)
         val envelopes = HashMap<Long, ColumnEnvelope>(scanExtent * scanExtent * 2)
 
         val topGrid = HashMap<Long, Int>(scanExtent * scanExtent * 2)
         val botGrid = HashMap<Long, Int>(scanExtent * scanExtent * 2)
         val profileGrid = HashMap<Long, BiomeProfile>(scanExtent * scanExtent * 2)
+        val secGrid = HashMap<Long, Boolean>(scanExtent * scanExtent * 2)
         val caveAnchors = ArrayList<BlockPos>(16)
 
         val craterPoolWaterY = center.y + 1
         var globalMinY = Int.MAX_VALUE
         var globalMaxY = Int.MIN_VALUE
 
-        val minWorldY = minBuildY + 1
-        val maxWorldY = maxBuildY - 2
+        val minWorldY = minBuildY
+        val maxWorldY = maxBuildY - 1
+        if (maxWorldY <= minWorldY + 2) return null
 
-        val warpFreq = 0.052
+        val warpFreq = 0.048
 
+        // Pass 1: Sculpt continuous 2D top & bottom envelope surfaces
         for (lx in -scanExtent..scanExtent) {
             for (lz in -scanExtent..scanExtent) {
                 val wx = center.x + lx
@@ -270,8 +329,8 @@ object SkyIslandGenerator {
                     val rotX = (rawRx * lobe.rotCos - rawRz * lobe.rotSin) / lobe.aspectX
                     val rotZ = (rawRx * lobe.rotSin + rawRz * lobe.rotCos) / lobe.aspectZ
 
-                    val warpX = (fbm2d(seed + 17L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.44 * rough
-                    val warpZ = (fbm2d(seed + 31L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.44 * rough
+                    val warpX = (fbm2d(seed + 17L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42 * rough
+                    val warpZ = (fbm2d(seed + 31L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42 * rough
                     val dist = hypot(rotX + warpX, rotZ + warpZ)
 
                     val normR = dist / lobe.radius
@@ -290,37 +349,37 @@ object SkyIslandGenerator {
                     }
                     if (edgeFactor <= 0.03) continue
 
-                    // Sculpt vanilla-like surface relief modulated by biome temperature/climate
+                    // Sculpt vanilla-like gentle rolling relief modulated by biome shape
                     val topDelta = when (cfg.shape) {
                         SkyIslandShape.SKY_PEAK -> {
                             val peakProfile = (1.0 - normR).coerceIn(0.0, 1.0).pow(1.30)
-                            (peakProfile * lobe.topRelief * 2.3 + ridgeVal * 5.0 * rough + cont * 1.8) * edgeFactor
+                            (peakProfile * lobe.topRelief * 2.2 + ridgeVal * 4.2 * rough + cont * 1.6) * edgeFactor
                         }
                         SkyIslandShape.CRATER_LAKE -> {
                             if (normR < 0.52) {
-                                -5.8 * (1.0 - normR / 0.52) + cont * 1.2
+                                -5.8 * (1.0 - normR / 0.52) + cont * 1.1
                             } else {
                                 val rim = sin(((normR - 0.52) / 0.48) * PI).coerceAtLeast(0.0)
-                                rim * (4.6 + lobe.topRelief * 0.48) + cont * 1.8
+                                rim * (4.4 + lobe.topRelief * 0.46) + cont * 1.6
                             }
                         }
                         SkyIslandShape.TIERED_TERRACE -> {
-                            (terraceStep + cont * lobe.topRelief * 0.75 + ridgeVal * 1.4 * rough) * sqrt(edgeFactor)
+                            (terraceStep + cont * lobe.topRelief * 0.70 + ridgeVal * 1.3 * rough) * sqrt(edgeFactor)
                         }
                         else -> {
-                            ((cont * 0.65 + 0.12) * lobe.topRelief * 1.15 + ridgeVal * 2.1 * rough) * sqrt(edgeFactor)
+                            ((cont * 0.58 + 0.14) * lobe.topRelief * 1.05 + ridgeVal * 1.65 * rough) * sqrt(edgeFactor)
                         }
                     }
 
-                    // Underside inverted cliff shelves + stalactite spires
-                    val spireNoise = fbm2d(seed + 89L, wx * 0.11, wz * 0.11, 4)
-                    val stalactite = ridgeVal.pow(2.1) * lobe.depth * 0.48 * rough
+                    // Underside inverted cliff shelves + natural stone root spires
+                    val spireNoise = fbm2d(seed + 89L, wx * 0.10, wz * 0.10, 4)
+                    val stalactite = ridgeVal.pow(2.1) * lobe.depth * 0.44 * rough
                     val coneProfile = edgeFactor.pow(0.75)
-                    val rawDepth = lobe.depth * coneProfile * (0.56 + 0.64 * spireNoise) + stalactite * coneProfile
+                    val rawDepth = lobe.depth * coneProfile * (0.56 + 0.62 * spireNoise) + stalactite * coneProfile
                     val shelf = floor(rawDepth / 4.0) * 0.35 + rawDepth * 0.88
 
-                    val colTop = (center.y + lobe.dy + topDelta).roundToInt().coerceIn(minWorldY + 4, maxWorldY - 16)
-                    val colBot = (center.y + lobe.dy - shelf).roundToInt().coerceIn(minWorldY, colTop - 1)
+                    val colTop = safeClamp((center.y + lobe.dy + topDelta).roundToInt(), minWorldY + 1, maxWorldY)
+                    val colBot = safeClamp((center.y + lobe.dy - shelf).roundToInt(), minWorldY, max(minWorldY, colTop - 1))
 
                     if (colTop > bestColTop) bestColTop = colTop
                     if (colBot < bestColBot) bestColBot = colBot
@@ -333,64 +392,117 @@ object SkyIslandGenerator {
                 topGrid[key] = bestColTop
                 botGrid[key] = bestColBot
                 profileGrid[key] = prof
+                secGrid[key] = useSec
                 envelopes[key] = ColumnEnvelope(bestColBot, bestColTop, useSec)
                 globalMinY = min(globalMinY, bestColBot)
                 globalMaxY = max(globalMaxY, bestColTop)
+            }
+        }
 
-                val thickness = bestColTop - bestColBot
-                for (wy in bestColBot..bestColTop) {
-                    val depthFromTop = bestColTop - wy
+        // Safety fallback if extreme tiny radius + ring warp yielded zero columns
+        if (topGrid.isEmpty()) {
+            val cy = safeClamp(center.y, minWorldY + 4, maxWorldY)
+            for (dx in -3..3) {
+                for (dz in -3..3) {
+                    if (dx * dx + dz * dz > 10) continue
+                    val wx = center.x + dx
+                    val wz = center.z + dz
+                    val key = packXZ(wx, wz)
+                    val cTop = cy
+                    val cBot = max(minWorldY, cy - (4 - (abs(dx) + abs(dz)) / 2))
+                    topGrid[key] = cTop
+                    botGrid[key] = cBot
+                    profileGrid[key] = prof1
+                    secGrid[key] = false
+                    envelopes[key] = ColumnEnvelope(cBot, cTop, false)
+                    globalMinY = min(globalMinY, cBot)
+                    globalMaxY = max(globalMaxY, cTop)
+                }
+            }
+        }
 
-                    // Vanilla-style cheese + spaghetti 3D cave carving inside thick island interior
-                    if (cfg.generateCavesAndOres && thickness >= 10 && depthFromTop in 3..(thickness - 3)) {
-                        val cheese = caveCheeseNoise.getValue(wx.toDouble(), wy * 1.35, wz.toDouble())
-                        val spagA = abs(caveSpaghettiNoise.getValue(wx.toDouble(), wy.toDouble(), wz.toDouble()))
-                        val spagB = abs(caveSpaghettiNoise.getValue(wx + 73.0, wy + 19.0, wz - 41.0))
-                        val isSpaghetti = spagA < 0.085 && spagB < 0.085
-                        if (cheese > 0.48 || isSpaghetti) {
-                            if (cheese > 0.62 && rng.nextInt(16) == 0) {
-                                stage0[BlockPos.asLong(wx, wy, wz)] = Blocks.AMETHYST_BLOCK.defaultBlockState()
-                            }
-                            continue
+        // Pass 2: Populate vanilla-authentic stratified rock, slope-exposed cliffs, soil patches, & rare interior ores
+        for ((key, bestColTop) in topGrid) {
+            val wx = (key shr 32).toInt()
+            val wz = key.toInt()
+            val bestColBot = botGrid[key] ?: continue
+            val prof = profileGrid[key] ?: prof1
+            val thickness = bestColTop - bestColBot
+
+            // Inspect neighbor heights for authentic vanilla slope exposure (steep cliffs expose stone, plateaus hold soil)
+            val nTop = topGrid[packXZ(wx, wz - 1)]
+            val sTop = topGrid[packXZ(wx, wz + 1)]
+            val wTop = topGrid[packXZ(wx - 1, wz)]
+            val eTop = topGrid[packXZ(wx + 1, wz)]
+            val isRimEdge = (nTop == null || sTop == null || wTop == null || eTop == null)
+            val maxSlope = maxOf(
+                abs(bestColTop - (nTop ?: bestColTop)),
+                abs(bestColTop - (sTop ?: bestColTop)),
+                abs(bestColTop - (wTop ?: bestColTop)),
+                abs(bestColTop - (eTop ?: bestColTop))
+            )
+            val cliffExposed = maxSlope >= 3 || (isRimEdge && maxSlope >= 2)
+            val soilDepth = if (cliffExposed) 0 else (2 + (fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 2.4).roundToInt()).coerceIn(2, 4)
+            val patchNoise = fbm2d(seed + 419L, wx * 0.16, wz * 0.16, 2)
+
+            for (wy in bestColBot..bestColTop) {
+                val depthFromTop = bestColTop - wy
+
+                // Vanilla-style cheese + spaghetti 3D cave carving inside thick island interior
+                if (cfg.generateCavesAndOres && thickness >= 10 && depthFromTop in 3..(thickness - 3)) {
+                    val cheese = caveCheeseNoise.getValue(wx.toDouble(), wy * 1.35, wz.toDouble())
+                    val spagA = abs(caveSpaghettiNoise.getValue(wx.toDouble(), wy.toDouble(), wz.toDouble()))
+                    val spagB = abs(caveSpaghettiNoise.getValue(wx + 73.0, wy + 19.0, wz - 41.0))
+                    val isSpaghetti = spagA < 0.082 && spagB < 0.082
+                    if (cheese > 0.49 || isSpaghetti) {
+                        if (cheese > 0.66 && rng.nextInt(24) == 0) {
+                            stage0[BlockPos(wx, wy, wz)] = Blocks.AMETHYST_BLOCK.defaultBlockState()
+                        }
+                        continue
+                    }
+                }
+
+                // Rare, interior-only, compact vanilla-scale ore pockets (NEVER plastered on outer underside shell!)
+                val veinGate = hash3d(seed + 509L, wx shr 2, wy shr 2, wz shr 2)
+                val veinPocket = valueNoise3d(seed + 433L, wx * 0.38, wy * 0.44, wz * 0.38)
+                val isOreVein = cfg.generateCavesAndOres &&
+                    depthFromTop >= 5 && wy >= bestColBot + 3 &&
+                    prof.oreBlocks.isNotEmpty() &&
+                    veinGate > 0.72 && veinPocket > 0.74
+
+                var block = when {
+                    isOreVein -> pickWeightedOre(prof, depthFromTop, wy >= bestColBot + 4, rng)
+                    depthFromTop == 0 -> pickVanillaSurfaceBlock(prof, cfg.shape, wy - center.y, reliefMax, cliffExposed, patchNoise, craterPoolWaterY)
+                    depthFromTop in 1..soilDepth -> {
+                        if (prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) {
+                            badlandsStrata(wy)
+                        } else {
+                            prof.subBlock
                         }
                     }
-
-                    val block = when {
-                        depthFromTop == 0 -> {
-                            if (cfg.shape == SkyIslandShape.SKY_PEAK && wy - center.y >= max(5, (reliefMax * 1.05).roundToInt())) {
-                                Blocks.SNOW_BLOCK.defaultBlockState()
-                            } else {
-                                prof.topBlock
-                            }
-                        }
-                        depthFromTop in 1..3 -> {
-                            if (prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) {
-                                badlandsStrata(wy)
-                            } else {
-                                prof.subBlock
-                            }
-                        }
-                        cfg.shape == SkyIslandShape.CRATER_LAKE && wy <= craterPoolWaterY && depthFromTop == 0 -> prof.subBlock
-                        else -> {
-                            val strata = valueNoise3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08)
-                            if (cfg.generateCavesAndOres && depthFromTop >= 4 && strata > 0.82 && prof.oreBlocks.isNotEmpty()) {
-                                prof.oreBlocks[rng.nextInt(prof.oreBlocks.size)]
-                            } else if ((prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) && depthFromTop <= 8) {
-                                badlandsStrata(wy)
-                            } else if (depthFromTop >= 15) {
-                                prof.lowerCoreBlock
-                            } else if (strata < 0.28) {
-                                prof.accentRock
-                            } else {
-                                prof.deepBlock
-                            }
+                    else -> {
+                        val strata = valueNoise3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08)
+                        if ((prof.archetype == BiomeArchetype.BADLANDS || prof.archetype == BiomeArchetype.WOODED_BADLANDS) && depthFromTop <= 8) {
+                            badlandsStrata(wy)
+                        } else if (depthFromTop >= 14) {
+                            prof.lowerCoreBlock
+                        } else if (strata < 0.28) {
+                            prof.accentRock
+                        } else {
+                            prof.deepBlock
                         }
                     }
-                    stage0[BlockPos.asLong(wx, wy, wz)] = block
+                }
 
-                    if (cfg.generateCavesAndOres && depthFromTop in 6..14 && rng.nextInt(320) == 0 && caveAnchors.size < 14) {
-                        caveAnchors.add(BlockPos(wx, wy, wz))
-                    }
+                // Never place unsupported gravity blocks (sand/red sand/gravel) at bottom of a column where they would fall & drop items!
+                if (wy == bestColBot && block.block is FallingBlock) {
+                    block = if (prof.subBlock.block is FallingBlock) prof.deepBlock else prof.subBlock
+                }
+
+                stage0[BlockPos(wx, wy, wz)] = block
+
+                if (cfg.generateCavesAndOres && depthFromTop in 6..14 && rng.nextInt(320) == 0 && caveAnchors.size < 14) {
+                    caveAnchors.add(BlockPos(wx, wy, wz))
                 }
             }
         }
@@ -415,9 +527,9 @@ object SkyIslandGenerator {
         // Reserve structure / ruin plateau first so ponds and trees never overlap it
         val structFootprint = HashSet<Long>()
         val ruinSite = findFlatSummitSite(center, topGrid, prof1, cfg.radius)
-        val fallbackRuin0 = LinkedHashMap<Long, BlockState>()
-        val fallbackRuin1 = LinkedHashMap<Long, BlockState>()
-        val fallbackRuin2 = LinkedHashMap<Long, BlockState>()
+        val fallbackRuin0 = LinkedHashMap<BlockPos, BlockState>()
+        val fallbackRuin1 = LinkedHashMap<BlockPos, BlockState>()
+        val fallbackRuin2 = LinkedHashMap<BlockPos, BlockState>()
         if (cfg.includeVanillaRuin && ruinSite != null) {
             val padR = min(5, max(3, cfg.radius / 5))
             for (dx in -padR..padR) {
@@ -445,9 +557,9 @@ object SkyIslandGenerator {
                 val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
                 if (dist < rMax * 0.56 && topY < craterPoolWaterY) {
                     for (wy in (topY + 1)..craterPoolWaterY) {
-                        stage1[BlockPos.asLong(wx, wy, wz)] = prof1.fluidBlock
+                        stage1[BlockPos(wx, wy, wz)] = prof1.fluidBlock
                     }
-                    stage0[BlockPos.asLong(wx, topY, wz)] = prof1.subBlock
+                    stage0[BlockPos(wx, topY, wz)] = if (prof1.subBlock.block is FallingBlock) prof1.deepBlock else prof1.subBlock
                     waterFootprint.add(key)
                 }
             }
@@ -469,7 +581,7 @@ object SkyIslandGenerator {
         val anchorSamples = topGrid.entries.filter { (k, y) ->
             !structFootprint.contains(k) && !waterFootprint.contains(k) &&
                 !hasNearbyWater(k, waterFootprint, 2) &&
-                stage1[BlockPos.asLong((k shr 32).toInt(), y + 1, k.toInt())] == null
+                stage1[BlockPos((k shr 32).toInt(), y + 1, k.toInt())] == null
         }.shuffled(Random(seed + 515L))
 
         val desiredAnchors = (cfg.radius * 1.8).roundToInt().coerceIn(14, 72)
@@ -484,7 +596,7 @@ object SkyIslandGenerator {
 
         // Procedural fallback/supplemental trees & flora (strictly excluded from structures & water)
         val treeTrunkSpots = HashSet<Long>()
-        val fallbackFloraStage2 = LinkedHashMap<Long, BlockState>()
+        val fallbackFloraStage2 = LinkedHashMap<BlockPos, BlockState>()
         val blockedFloraCols = HashSet<Long>(structFootprint.size + waterFootprint.size).apply {
             addAll(structFootprint)
             addAll(waterFootprint)
@@ -498,14 +610,14 @@ object SkyIslandGenerator {
         }
 
         if (cfg.generateFloatingDebris) {
-            buildFloatingDebrisAndClouds(center, rMax, dMax, minWorldY, maxWorldY, topGrid, prof1, stage0, stage2, rng)
+            buildFloatingDebrisAndClouds(center, rMax, dMax, minWorldY, maxWorldY, topGrid, envelopes, prof1, stage0, stage2, rng)
         }
 
         val wildlife = ArrayList<Pair<BlockPos, EntityType<*>>>()
         if (cfg.spawnWildlife && prof1.wildlife.isNotEmpty()) {
             val candidates = topGrid.entries.filter { (k, y) ->
                 !structFootprint.contains(k) && !waterFootprint.contains(k) && !treeTrunkSpots.contains(k) &&
-                    stage1[BlockPos.asLong((k shr 32).toInt(), y + 1, k.toInt())] == null
+                    stage1[BlockPos((k shr 32).toInt(), y + 1, k.toInt())] == null
             }.shuffled(Random(seed + 777L))
             val wantCount = rng.nextInt(2, 5)
             for (entry in candidates.take(wantCount)) {
@@ -547,6 +659,78 @@ object SkyIslandGenerator {
             maxY = if (globalMaxY == Int.MIN_VALUE) center.y + cfg.topRelief else globalMaxY,
             radius = cfg.radius
         )
+    }
+
+    private fun pickWeightedOre(
+        prof: BiomeProfile,
+        depthFromTop: Int,
+        allowDeepUltraRare: Boolean,
+        rng: Random
+    ): BlockState {
+        return when (prof.archetype) {
+            BiomeArchetype.NETHER_WASTES, BiomeArchetype.NETHER_CRIMSON,
+            BiomeArchetype.NETHER_WARPED, BiomeArchetype.NETHER_SOUL_VALLEY,
+            BiomeArchetype.NETHER_BASALT -> {
+                val r = rng.nextDouble()
+                when {
+                    allowDeepUltraRare && depthFromTop >= 9 && r < 0.025 -> Blocks.ANCIENT_DEBRIS.defaultBlockState()
+                    r < 0.32 -> Blocks.NETHER_GOLD_ORE.defaultBlockState()
+                    else -> Blocks.NETHER_QUARTZ_ORE.defaultBlockState()
+                }
+            }
+            else -> {
+                val deep = depthFromTop >= 14 || prof.lowerCoreBlock.`is`(Blocks.DEEPSLATE)
+                val r = rng.nextDouble()
+                when {
+                    r < 0.34 -> if (deep) Blocks.DEEPSLATE_COAL_ORE.defaultBlockState() else Blocks.COAL_ORE.defaultBlockState()
+                    r < 0.56 -> if (deep) Blocks.DEEPSLATE_COPPER_ORE.defaultBlockState() else Blocks.COPPER_ORE.defaultBlockState()
+                    r < 0.80 -> if (deep) Blocks.DEEPSLATE_IRON_ORE.defaultBlockState() else Blocks.IRON_ORE.defaultBlockState()
+                    r < 0.88 -> if (deep) Blocks.DEEPSLATE_GOLD_ORE.defaultBlockState() else Blocks.GOLD_ORE.defaultBlockState()
+                    r < 0.93 -> if (deep) Blocks.DEEPSLATE_REDSTONE_ORE.defaultBlockState() else Blocks.REDSTONE_ORE.defaultBlockState()
+                    r < 0.97 -> if (deep) Blocks.DEEPSLATE_LAPIS_ORE.defaultBlockState() else Blocks.LAPIS_ORE.defaultBlockState()
+                    allowDeepUltraRare && depthFromTop >= 9 ->
+                        if (prof.archetype == BiomeArchetype.STONY_PEAK || prof.archetype == BiomeArchetype.SNOWY_PEAK) {
+                            if (deep) Blocks.DEEPSLATE_EMERALD_ORE.defaultBlockState() else Blocks.EMERALD_ORE.defaultBlockState()
+                        } else {
+                            if (deep) Blocks.DEEPSLATE_DIAMOND_ORE.defaultBlockState() else Blocks.DIAMOND_ORE.defaultBlockState()
+                        }
+                    else -> if (deep) Blocks.DEEPSLATE_IRON_ORE.defaultBlockState() else Blocks.IRON_ORE.defaultBlockState()
+                }
+            }
+        }
+    }
+
+    private fun pickVanillaSurfaceBlock(
+        prof: BiomeProfile,
+        shape: SkyIslandShape,
+        relY: Int,
+        reliefMax: Double,
+        cliffExposed: Boolean,
+        patchNoise: Double,
+        craterPoolWaterY: Int
+    ): BlockState {
+        if (shape == SkyIslandShape.SKY_PEAK && relY >= max(5, (reliefMax * 1.05).roundToInt())) {
+            return Blocks.SNOW_BLOCK.defaultBlockState()
+        }
+        if (shape == SkyIslandShape.CRATER_LAKE && relY <= 1 && craterPoolWaterY >= 0 && cliffExposed) {
+            return prof.subBlock
+        }
+        if (cliffExposed) {
+            return when (prof.archetype) {
+                BiomeArchetype.BADLANDS, BiomeArchetype.WOODED_BADLANDS -> Blocks.TERRACOTTA.defaultBlockState()
+                BiomeArchetype.DESERT -> Blocks.SANDSTONE.defaultBlockState()
+                BiomeArchetype.NETHER_CRIMSON, BiomeArchetype.NETHER_WARPED, BiomeArchetype.NETHER_WASTES -> prof.subBlock
+                else -> if (patchNoise < 0.35) prof.accentRock else prof.deepBlock
+            }
+        }
+        return when (prof.archetype) {
+            BiomeArchetype.OLD_GROWTH_TAIGA -> if (patchNoise > 0.62) Blocks.PODZOL.defaultBlockState() else if (patchNoise < 0.28) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
+            BiomeArchetype.TAIGA, BiomeArchetype.DARK_FOREST -> if (patchNoise > 0.72) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
+            BiomeArchetype.WINDSWEPT_SAVANNA -> if (patchNoise > 0.65) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
+            BiomeArchetype.WOODED_BADLANDS -> if (relY >= 2) Blocks.COARSE_DIRT.defaultBlockState() else prof.topBlock
+            BiomeArchetype.CHERRY, BiomeArchetype.MEADOW -> if (patchNoise < 0.14) Blocks.MOSS_BLOCK.defaultBlockState() else prof.topBlock
+            else -> prof.topBlock
+        }
     }
 
     private fun badlandsStrata(wy: Int): BlockState {
@@ -1544,8 +1728,8 @@ object SkyIslandGenerator {
     private fun buildFloatingRingCore(
         center: BlockPos,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>
     ) {
         val cy = center.y + 3
         for (dx in -2..2) {
@@ -1553,7 +1737,7 @@ object SkyIslandGenerator {
                 for (dz in -2..2) {
                     val d = abs(dx) + abs(dy) * 0.7 + abs(dz)
                     if (d <= 2.6) {
-                        val p = BlockPos.asLong(center.x + dx, cy + dy, center.z + dz)
+                        val p = BlockPos(center.x + dx, cy + dy, center.z + dz)
                         if (d <= 1.2) {
                             stage1[p] = prof.structLight
                         } else {
@@ -1592,8 +1776,8 @@ object SkyIslandGenerator {
         a: BlockPos,
         b: BlockPos,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>
     ) {
         val dist = hypot((b.x - a.x).toDouble(), (b.z - a.z).toDouble()).roundToInt().coerceIn(4, 48)
         for (i in 0..dist) {
@@ -1605,14 +1789,14 @@ object SkyIslandGenerator {
             for (ox in -1..1) {
                 for (oz in -1..1) {
                     if (abs(ox) + abs(oz) <= 1) {
-                        stage0[BlockPos.asLong(bx + ox, by, bz + oz)] = prof.structPlank
+                        stage0[BlockPos(bx + ox, by, bz + oz)] = prof.structPlank
                     }
                 }
             }
             if (i % 4 == 0) {
-                stage1[BlockPos.asLong(bx, by + 1, bz)] = prof.structFence
+                stage1[BlockPos(bx, by + 1, bz)] = prof.structFence
                 if (i % 8 == 0) {
-                    stage1[BlockPos.asLong(bx, by + 2, bz)] = prof.structLight
+                    stage1[BlockPos(bx, by + 2, bz)] = prof.structLight
                 }
             }
         }
@@ -1633,6 +1817,7 @@ object SkyIslandGenerator {
     private fun isSolidHangAnchor(state: BlockState?): Boolean {
         if (state == null || state.isAir) return false
         val b = state.block
+        if (b is FallingBlock) return false
         return b != Blocks.WATER && b != Blocks.LAVA &&
             b !is LeavesBlock && b != Blocks.WHITE_STAINED_GLASS &&
             b != Blocks.LIGHT_BLUE_STAINED_GLASS && b != Blocks.ORANGE_STAINED_GLASS &&
@@ -1645,9 +1830,9 @@ object SkyIslandGenerator {
         minWorldY: Int,
         botGrid: Map<Long, Int>,
         profileGrid: Map<Long, BiomeProfile>,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>,
-        stage2: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         for ((key, bestColBot) in botGrid) {
@@ -1657,7 +1842,7 @@ object SkyIslandGenerator {
             val edgeCheck = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
             if (edgeCheck <= 2.2 || rng.nextDouble() >= 0.13) continue
 
-            val ceilingState = stage0[BlockPos.asLong(wx, bestColBot, wz)]
+            val ceilingState = stage0[BlockPos(wx, bestColBot, wz)]
             if (!isSolidHangAnchor(ceilingState)) continue
 
             val prof = profileGrid[key] ?: continue
@@ -1665,26 +1850,24 @@ object SkyIslandGenerator {
 
             when {
                 choice.`is`(Blocks.HANGING_ROOTS) -> {
-                    // Hanging roots in Minecraft can ONLY survive 1 block directly beneath a sturdy block!
-                    val p = BlockPos.asLong(wx, bestColBot - 1, wz)
+                    val p = BlockPos(wx, bestColBot - 1, wz)
                     if (!stage0.containsKey(p) && !stage1.containsKey(p)) {
                         stage2[p] = Blocks.HANGING_ROOTS.defaultBlockState()
                     }
                 }
                 choice.`is`(Blocks.VINE) -> {
-                    // Place vines ONLY along real vertical walls (NORTH/SOUTH/EAST/WEST) — never floating midair!
                     val hLen = rng.nextInt(2, 6)
                     var placedAny = false
                     for (d in 1..hLen) {
                         val hy = bestColBot - d
                         if (hy < minWorldY) break
-                        val p = BlockPos.asLong(wx, hy, wz)
+                        val p = BlockPos(wx, hy, wz)
                         if (stage0.containsKey(p) || stage1.containsKey(p)) break
 
-                        val nWall = isSolidHangAnchor(stage0[BlockPos.asLong(wx, hy, wz - 1)])
-                        val sWall = isSolidHangAnchor(stage0[BlockPos.asLong(wx, hy, wz + 1)])
-                        val wWall = isSolidHangAnchor(stage0[BlockPos.asLong(wx - 1, hy, wz)])
-                        val eWall = isSolidHangAnchor(stage0[BlockPos.asLong(wx + 1, hy, wz)])
+                        val nWall = isSolidHangAnchor(stage0[BlockPos(wx, hy, wz - 1)])
+                        val sWall = isSolidHangAnchor(stage0[BlockPos(wx, hy, wz + 1)])
+                        val wWall = isSolidHangAnchor(stage0[BlockPos(wx - 1, hy, wz)])
+                        val eWall = isSolidHangAnchor(stage0[BlockPos(wx + 1, hy, wz)])
                         if (!nWall && !sWall && !wWall && !eWall) break
 
                         val vs = Blocks.VINE.defaultBlockState()
@@ -1696,14 +1879,13 @@ object SkyIslandGenerator {
                         stage2[p] = vs
                         placedAny = true
                     }
-                    // If there wasn't an adjacent cliff wall for vines, use a valid ceiling-hanging cave vine / root instead
                     if (!placedAny) {
                         if (prof.archetype == BiomeArchetype.LUSH_CAVE || prof.archetype == BiomeArchetype.JUNGLE || rng.nextFloat() < 0.30f) {
                             val clen = rng.nextInt(2, 4)
                             for (d in 1..clen) {
                                 val hy = bestColBot - d
                                 if (hy < minWorldY) break
-                                val p = BlockPos.asLong(wx, hy, wz)
+                                val p = BlockPos(wx, hy, wz)
                                 if (stage0.containsKey(p) || stage1.containsKey(p)) break
                                 stage2[p] = if (d < clen) {
                                     Blocks.CAVE_VINES_PLANT.defaultBlockState()
@@ -1712,7 +1894,7 @@ object SkyIslandGenerator {
                                 }
                             }
                         } else {
-                            val p = BlockPos.asLong(wx, bestColBot - 1, wz)
+                            val p = BlockPos(wx, bestColBot - 1, wz)
                             if (!stage0.containsKey(p) && !stage1.containsKey(p)) {
                                 stage2[p] = Blocks.HANGING_ROOTS.defaultBlockState()
                             }
@@ -1724,7 +1906,7 @@ object SkyIslandGenerator {
                     for (d in 1..hLen) {
                         val hy = bestColBot - d
                         if (hy < minWorldY) break
-                        val p = BlockPos.asLong(wx, hy, wz)
+                        val p = BlockPos(wx, hy, wz)
                         if (stage0.containsKey(p) || stage1.containsKey(p)) break
                         stage2[p] = if (d < hLen) Blocks.WEEPING_VINES_PLANT.defaultBlockState() else Blocks.WEEPING_VINES.defaultBlockState()
                     }
@@ -1735,13 +1917,13 @@ object SkyIslandGenerator {
                     for (d in 1..hLen) {
                         val hy = bestColBot - d
                         if (hy < minWorldY) break
-                        val p = BlockPos.asLong(wx, hy, wz)
+                        val p = BlockPos(wx, hy, wz)
                         if (stage0.containsKey(p) || stage1.containsKey(p)) break
                         actualLen = d
                     }
                     if (actualLen >= 1) {
                         if (actualLen >= 2) {
-                            stage0[BlockPos.asLong(wx, bestColBot, wz)] = Blocks.DRIPSTONE_BLOCK.defaultBlockState()
+                            stage0[BlockPos(wx, bestColBot, wz)] = Blocks.DRIPSTONE_BLOCK.defaultBlockState()
                         }
                         for (d in 1..actualLen) {
                             val thickness = when {
@@ -1750,14 +1932,14 @@ object SkyIslandGenerator {
                                 d == 1 && actualLen >= 3 -> DripstoneThickness.BASE
                                 else -> DripstoneThickness.MIDDLE
                             }
-                            stage2[BlockPos.asLong(wx, bestColBot - d, wz)] = Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                            stage2[BlockPos(wx, bestColBot - d, wz)] = Blocks.POINTED_DRIPSTONE.defaultBlockState()
                                 .setValue(PointedDripstoneBlock.TIP_DIRECTION, Direction.DOWN)
                                 .setValue(PointedDripstoneBlock.THICKNESS, thickness)
                         }
                     }
                 }
                 else -> {
-                    val p = BlockPos.asLong(wx, bestColBot - 1, wz)
+                    val p = BlockPos(wx, bestColBot - 1, wz)
                     if (!stage0.containsKey(p) && !stage1.containsKey(p)) {
                         stage2[p] = choice
                     }
@@ -1773,14 +1955,13 @@ object SkyIslandGenerator {
         structFootprint: Set<Long>,
         waterFootprint: MutableSet<Long>,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         val pondR = (rMax * 0.22).coerceIn(2.8, 6.2)
         val pr = pondR.roundToInt() + 1
 
-        // Find an interior basin candidate away from island edges and structures
         var bestPx = center.x
         var bestPz = center.z
         var bestMinRim = Int.MIN_VALUE
@@ -1822,10 +2003,10 @@ object SkyIslandGenerator {
         }
         if (!found) return
 
-        // Water level sits safely below the lowest surrounding rim bank so water NEVER spills sideways
         val waterY = bestMinRim - 1
         val pondSeed = rng.nextLong()
         val carvedCols = HashSet<Long>()
+        val safeFloor = if (prof.subBlock.block is FallingBlock) prof.deepBlock else prof.subBlock
 
         for (dx in -pr..pr) {
             for (dz in -pr..pr) {
@@ -1840,24 +2021,23 @@ object SkyIslandGenerator {
                 val pondDepth = if (d < pondR * 0.55) 2 else 1
                 val floorY = waterY - pondDepth
 
-                // Carve air above water surface so no turf lip hangs over the pool
                 for (wy in (waterY + 1)..(topY + 1)) {
-                    stage0.remove(BlockPos.asLong(wx, wy, wz))
+                    stage0.remove(BlockPos(wx, wy, wz))
                 }
-                // Fill water basin
                 for (wy in (floorY + 1)..waterY) {
-                    val p = BlockPos.asLong(wx, wy, wz)
+                    val p = BlockPos(wx, wy, wz)
                     stage0.remove(p)
                     stage1[p] = prof.fluidBlock
                 }
-                stage0[BlockPos.asLong(wx, floorY, wz)] = prof.subBlock
+                stage0[BlockPos(wx, floorY, wz)] = if (pondDepth == 2 && rng.nextDouble() < 0.25) Blocks.CLAY.defaultBlockState() else safeFloor
                 carvedCols.add(key)
                 waterFootprint.add(key)
             }
         }
 
-        // Guarantee sealed banks around every water column so water cannot leak on slopes
+        // Guarantee sealed banks + natural vanilla shoreline sand/gravel/mud accents (only where solid beneath)
         val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+        val isCold = prof.archetype == BiomeArchetype.TAIGA || prof.archetype == BiomeArchetype.SNOWY_TAIGA || prof.archetype == BiomeArchetype.SNOWY_PLAINS
         for (key in carvedCols) {
             val wx = (key shr 32).toInt()
             val wz = key.toInt()
@@ -1865,9 +2045,18 @@ object SkyIslandGenerator {
                 val nk = packXZ(wx + ox, wz + oz)
                 if (carvedCols.contains(nk)) continue
                 for (wy in (waterY - 2)..waterY) {
-                    val np = BlockPos.asLong(wx + ox, wy, wz + oz)
+                    val np = BlockPos(wx + ox, wy, wz + oz)
                     if (!stage0.containsKey(np) && !stage1.containsKey(np)) {
-                        stage0[np] = if (wy == waterY) prof.topBlock else prof.subBlock
+                        stage0[np] = if (wy == waterY) prof.topBlock else safeFloor
+                    }
+                }
+                val bankTop = BlockPos(wx + ox, waterY, wz + oz)
+                if (stage0.containsKey(bankTop) && stage0.containsKey(bankTop.below()) && !stage0.containsKey(bankTop.above()) && rng.nextDouble() < 0.45) {
+                    stage0[bankTop] = when {
+                        prof.fluidBlock.`is`(Blocks.LAVA) -> prof.accentRock
+                        isCold -> Blocks.GRAVEL.defaultBlockState()
+                        prof.archetype == BiomeArchetype.MANGROVE_SWAMP || prof.archetype == BiomeArchetype.SWAMP -> Blocks.MUD.defaultBlockState()
+                        else -> Blocks.SAND.defaultBlockState()
                     }
                 }
             }
@@ -1883,9 +2072,9 @@ object SkyIslandGenerator {
         botGrid: Map<Long, Int>,
         waterFootprint: MutableSet<Long>,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>,
-        stage2: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         val ang = rng.nextDouble() * 2.0 * PI
@@ -1911,9 +2100,9 @@ object SkyIslandGenerator {
                 val bp = BlockPos(rp.x + ox, rp.y, rp.z + oz)
                 val k = packXZ(bp.x, bp.z)
                 if (topGrid.containsKey(k)) {
-                    stage0[bp.below().asLong()] = prof.accentRock
-                    stage0.remove(bp.asLong())
-                    stage1[bp.asLong()] = prof.fluidBlock
+                    stage0[bp.below()] = prof.accentRock
+                    stage0.remove(bp)
+                    stage1[bp] = prof.fluidBlock
                     waterFootprint.add(k)
                 }
             }
@@ -1925,14 +2114,14 @@ object SkyIslandGenerator {
             max(minWorldY + 2, localBot - 5)
         }
         for (wy in fallEndY..rp.y) {
-            stage1[BlockPos.asLong(outStep.x, wy, outStep.z)] = prof.fluidBlock
+            stage1[BlockPos(outStep.x, wy, outStep.z)] = prof.fluidBlock
         }
         if (!freefall) {
             for (ox in -2..2) {
                 for (oz in -2..2) {
                     val d = hypot(ox.toDouble(), oz.toDouble())
                     if (d <= 2.1 && rng.nextDouble() < (0.85 - d * 0.25)) {
-                        stage2[BlockPos.asLong(outStep.x + ox, fallEndY - 1, outStep.z + oz)] = prof.waterfallMist
+                        stage2[BlockPos(outStep.x + ox, fallEndY - 1, outStep.z + oz)] = prof.waterfallMist
                     }
                 }
             }
@@ -1944,9 +2133,9 @@ object SkyIslandGenerator {
         type: SkyStructureType,
         topGrid: Map<Long, Int>,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage1: MutableMap<Long, BlockState>,
-        stage2: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         footprint: MutableSet<Long>,
         rng: Random
     ) {
@@ -1960,10 +2149,10 @@ object SkyIslandGenerator {
                 val wx = base.x + dx
                 val wz = base.z + dz
                 footprint.add(packXZ(wx, wz))
-                stage0[BlockPos.asLong(wx, base.y, wz)] = prof.structWall
-                stage0[BlockPos.asLong(wx, base.y - 1, wz)] = prof.deepBlock
+                stage0[BlockPos(wx, base.y, wz)] = prof.structWall
+                stage0[BlockPos(wx, base.y - 1, wz)] = prof.deepBlock
                 for (cy in 1..6) {
-                    val ap = BlockPos.asLong(wx, base.y + cy, wz)
+                    val ap = BlockPos(wx, base.y + cy, wz)
                     stage0.remove(ap)
                     stage1.remove(ap)
                 }
@@ -1975,29 +2164,29 @@ object SkyIslandGenerator {
                 for (dx in listOf(-2, 2)) {
                     for (dz in listOf(-2, 2)) {
                         for (h in 1..3) {
-                            stage0[BlockPos.asLong(base.x + dx, base.y + h, base.z + dz)] = prof.structTrim
+                            stage0[BlockPos(base.x + dx, base.y + h, base.z + dz)] = prof.structTrim
                         }
                     }
                 }
                 for (dx in -2..2) {
                     for (dz in -2..2) {
-                        stage0[BlockPos.asLong(base.x + dx, base.y + 4, base.z + dz)] = prof.structPlank
+                        stage0[BlockPos(base.x + dx, base.y + 4, base.z + dz)] = prof.structPlank
                     }
                 }
-                stage0[BlockPos.asLong(base.x, base.y + 5, base.z)] = prof.structTrim
-                stage1[BlockPos.asLong(base.x, base.y + 1, base.z)] = prof.structTrim
-                stage1[BlockPos.asLong(base.x, base.y + 2, base.z)] = prof.structLight
+                stage0[BlockPos(base.x, base.y + 5, base.z)] = prof.structTrim
+                stage1[BlockPos(base.x, base.y + 1, base.z)] = prof.structTrim
+                stage1[BlockPos(base.x, base.y + 2, base.z)] = prof.structLight
             }
             SkyStructureType.CAMP -> {
-                stage1[BlockPos.asLong(base.x, base.y + 1, base.z)] = Blocks.CAMPFIRE.defaultBlockState()
-                stage0[BlockPos.asLong(base.x - 2, base.y + 1, base.z - 1)] = prof.structPlank
-                stage0[BlockPos.asLong(base.x - 2, base.y + 1, base.z + 1)] = prof.structPlank
+                stage1[BlockPos(base.x, base.y + 1, base.z)] = Blocks.CAMPFIRE.defaultBlockState()
+                stage0[BlockPos(base.x - 2, base.y + 1, base.z - 1)] = prof.structPlank
+                stage0[BlockPos(base.x - 2, base.y + 1, base.z + 1)] = prof.structPlank
                 for (dz in -1..1) {
-                    stage0[BlockPos.asLong(base.x + 2, base.y + 1, base.z + dz)] = Blocks.WHITE_WOOL.defaultBlockState()
-                    stage0[BlockPos.asLong(base.x + 2, base.y + 2, base.z + dz)] = Blocks.ORANGE_WOOL.defaultBlockState()
+                    stage0[BlockPos(base.x + 2, base.y + 1, base.z + dz)] = Blocks.WHITE_WOOL.defaultBlockState()
+                    stage0[BlockPos(base.x + 2, base.y + 2, base.z + dz)] = Blocks.ORANGE_WOOL.defaultBlockState()
                 }
-                stage1[BlockPos.asLong(base.x - 1, base.y + 1, base.z + 2)] = prof.structFence
-                stage1[BlockPos.asLong(base.x - 1, base.y + 2, base.z + 2)] = prof.structLight
+                stage1[BlockPos(base.x - 1, base.y + 1, base.z + 2)] = prof.structFence
+                stage1[BlockPos(base.x - 1, base.y + 2, base.z + 2)] = prof.structLight
             }
             SkyStructureType.RUINS -> {
                 for (dx in -2..2) {
@@ -2005,13 +2194,13 @@ object SkyIslandGenerator {
                         if (abs(dx) == 2 || abs(dz) == 2) {
                             val h = rng.nextInt(0, 4)
                             for (y in 1..h) {
-                                stage0[BlockPos.asLong(base.x + dx, base.y + y, base.z + dz)] =
+                                stage0[BlockPos(base.x + dx, base.y + y, base.z + dz)] =
                                     if (rng.nextBoolean()) prof.structWall else prof.structTrim
                             }
                         }
                     }
                 }
-                stage1[BlockPos.asLong(base.x, base.y + 1, base.z)] = prof.structLight
+                stage1[BlockPos(base.x, base.y + 1, base.z)] = prof.structLight
             }
             SkyStructureType.TOWER -> {
                 val h = 7
@@ -2019,18 +2208,51 @@ object SkyIslandGenerator {
                     for (dx in -1..1) {
                         for (dz in -1..1) {
                             if (abs(dx) == 1 && abs(dz) == 1) {
-                                stage0[BlockPos.asLong(base.x + dx, base.y + y, base.z + dz)] = prof.structTrim
+                                stage0[BlockPos(base.x + dx, base.y + y, base.z + dz)] = prof.structTrim
                             } else if (y == h || y == 1) {
-                                stage0[BlockPos.asLong(base.x + dx, base.y + y, base.z + dz)] = prof.structWall
+                                stage0[BlockPos(base.x + dx, base.y + y, base.z + dz)] = prof.structWall
                             }
                         }
                     }
                 }
-                stage1[BlockPos.asLong(base.x, base.y + h + 1, base.z)] = prof.structLight
-                stage2[BlockPos.asLong(base.x, base.y + h + 2, base.z)] = Blocks.AMETHYST_CLUSTER.defaultBlockState()
+                stage1[BlockPos(base.x, base.y + h + 1, base.z)] = prof.structLight
+                stage2[BlockPos(base.x, base.y + h + 2, base.z)] = Blocks.AMETHYST_CLUSTER.defaultBlockState()
             }
             SkyStructureType.NONE -> {}
         }
+    }
+
+    private fun isValidFloraSupport(ground: BlockState?, flora: BlockState): Boolean {
+        if (ground == null || ground.isAir) return false
+        val gb = ground.block
+        if (gb == Blocks.WATER || gb == Blocks.LAVA) return false
+        val fb = flora.block
+        if (fb == Blocks.SUGAR_CANE || fb == Blocks.CACTUS) {
+            return gb == Blocks.SAND || gb == Blocks.RED_SAND
+        }
+        if (fb == Blocks.DEAD_BUSH) {
+            return gb == Blocks.SAND || gb == Blocks.RED_SAND || gb == Blocks.TERRACOTTA || gb == Blocks.PODZOL || gb == Blocks.COARSE_DIRT
+        }
+        if (fb == Blocks.SNOW) {
+            return gb != Blocks.ICE && gb != Blocks.PACKED_ICE
+        }
+        if (fb == Blocks.RED_MUSHROOM || fb == Blocks.BROWN_MUSHROOM) {
+            return gb == Blocks.MYCELIUM || gb == Blocks.PODZOL || gb == Blocks.CRIMSON_NYLIUM || gb == Blocks.WARPED_NYLIUM || gb == Blocks.NETHERRACK
+        }
+        if (fb == Blocks.CRIMSON_FUNGUS || fb == Blocks.CRIMSON_ROOTS) {
+            return gb == Blocks.CRIMSON_NYLIUM || gb == Blocks.WARPED_NYLIUM || gb == Blocks.SOUL_SOIL || gb == Blocks.NETHERRACK
+        }
+        if (fb == Blocks.WARPED_FUNGUS || fb == Blocks.WARPED_ROOTS || fb == Blocks.NETHER_SPROUTS) {
+            return gb == Blocks.WARPED_NYLIUM || gb == Blocks.CRIMSON_NYLIUM || gb == Blocks.SOUL_SOIL || gb == Blocks.NETHERRACK
+        }
+        if (fb == Blocks.MOSS_CARPET || fb == Blocks.AZALEA || fb == Blocks.FLOWERING_AZALEA) {
+            return gb == Blocks.MOSS_BLOCK || gb == Blocks.GRASS_BLOCK || gb == Blocks.DIRT || gb == Blocks.PODZOL
+        }
+        if (fb == Blocks.FIRE || fb == Blocks.SOUL_FIRE) {
+            return gb == Blocks.NETHERRACK || gb == Blocks.SOUL_SAND || gb == Blocks.SOUL_SOIL
+        }
+        return gb == Blocks.GRASS_BLOCK || gb == Blocks.DIRT || gb == Blocks.COARSE_DIRT ||
+            gb == Blocks.PODZOL || gb == Blocks.MOSS_BLOCK || gb == Blocks.MUD || gb == Blocks.MYCELIUM
     }
 
     private fun populateTreesAndFlora(
@@ -2039,8 +2261,8 @@ object SkyIslandGenerator {
         structFootprint: Set<Long>,
         waterFootprint: Set<Long>,
         treeTrunkSpots: MutableSet<Long>,
-        stage0: MutableMap<Long, BlockState>,
-        stage2: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         val occupiedTrees = ArrayList<Pair<Int, Int>>()
@@ -2051,6 +2273,7 @@ object SkyIslandGenerator {
             val wx = (key shr 32).toInt()
             val wz = key.toInt()
             val wy = topGrid[key] ?: continue
+            val groundState = stage0[BlockPos(wx, wy, wz)] ?: continue
             val prof = profileGrid[key] ?: continue
             val nearWater = hasNearbyWater(key, waterFootprint, 2)
 
@@ -2070,7 +2293,7 @@ object SkyIslandGenerator {
                 else -> 0.018
             }
 
-            if (!nearWater && !tooClose && rng.nextDouble() < treeChance) {
+            if (!nearWater && !tooClose && rng.nextDouble() < treeChance && !(groundState.block is FallingBlock && prof.archetype != BiomeArchetype.DESERT)) {
                 occupiedTrees.add(wx to wz)
                 treeTrunkSpots.add(key)
                 growProceduralTree(BlockPos(wx, wy + 1, wz), prof.archetype, stage2, rng)
@@ -2086,11 +2309,13 @@ object SkyIslandGenerator {
                 val floraList = if (rng.nextFloat() < 0.65f || prof.flowers.isEmpty()) prof.groundCover else prof.flowers
                 if (floraList.isNotEmpty()) {
                     val state = floraList[rng.nextInt(floraList.size)]
-                    if (state.block is DoublePlantBlock) {
-                        stage2[BlockPos.asLong(wx, wy + 1, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
-                        stage2[BlockPos.asLong(wx, wy + 2, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
-                    } else {
-                        stage2[BlockPos.asLong(wx, wy + 1, wz)] = state
+                    if (isValidFloraSupport(groundState, state)) {
+                        if (state.block is DoublePlantBlock) {
+                            stage2[BlockPos(wx, wy + 1, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
+                            stage2[BlockPos(wx, wy + 2, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
+                        } else {
+                            stage2[BlockPos(wx, wy + 1, wz)] = state
+                        }
                     }
                 }
             }
@@ -2100,7 +2325,7 @@ object SkyIslandGenerator {
     private fun growProceduralTree(
         base: BlockPos,
         arch: BiomeArchetype,
-        stage2: MutableMap<Long, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         when (arch) {
@@ -2111,7 +2336,7 @@ object SkyIslandGenerator {
                 var cx = base.x
                 var cz = base.z
                 for (y in 0 until h) {
-                    stage2[BlockPos.asLong(cx, base.y + y, cz)] = log
+                    stage2[BlockPos(cx, base.y + y, cz)] = log
                     if (y >= 2 && rng.nextBoolean()) {
                         cx += rng.nextInt(-1, 2)
                         cz += rng.nextInt(-1, 2)
@@ -2126,7 +2351,7 @@ object SkyIslandGenerator {
                     val stem = Blocks.MUSHROOM_STEM.defaultBlockState()
                     val cap = if (rng.nextBoolean()) Blocks.RED_MUSHROOM_BLOCK.defaultBlockState() else Blocks.BROWN_MUSHROOM_BLOCK.defaultBlockState()
                     val h = rng.nextInt(4, 6)
-                    for (y in 0 until h) stage2[base.above(y).asLong()] = stem
+                    for (y in 0 until h) stage2[base.above(y)] = stem
                     placeLeafBlob(base.above(h), 2, 1, cap, stage2, rng)
                 } else {
                     val log = Blocks.DARK_OAK_LOG.defaultBlockState()
@@ -2134,7 +2359,7 @@ object SkyIslandGenerator {
                     val h = rng.nextInt(5, 8)
                     for (y in 0 until h) {
                         for (dx in 0..1) for (dz in 0..1) {
-                            stage2[base.offset(dx, y, dz).asLong()] = log
+                            stage2[base.offset(dx, y, dz)] = log
                         }
                     }
                     placeLeafBlob(base.above(h), 3, 2, leaf, stage2, rng)
@@ -2144,20 +2369,20 @@ object SkyIslandGenerator {
                 val log = Blocks.JUNGLE_LOG.defaultBlockState()
                 val leaf = Blocks.JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                 val h = rng.nextInt(7, 12)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                for (y in 0 until h) stage2[base.above(y)] = log
                 placeLeafBlob(base.above(h), 3, 2, leaf, stage2, rng)
             }
             BiomeArchetype.BAMBOO_JUNGLE -> {
                 if (rng.nextFloat() < 0.68f) {
                     val bh = rng.nextInt(5, 11)
                     for (y in 0 until bh) {
-                        stage2[base.above(y).asLong()] = Blocks.BAMBOO.defaultBlockState()
+                        stage2[base.above(y)] = Blocks.BAMBOO.defaultBlockState()
                     }
                 } else {
                     val log = Blocks.JUNGLE_LOG.defaultBlockState()
                     val leaf = Blocks.JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                     val h = rng.nextInt(5, 8)
-                    for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                    for (y in 0 until h) stage2[base.above(y)] = log
                     placeLeafBlob(base.above(h), 2, 2, leaf, stage2, rng)
                 }
             }
@@ -2168,7 +2393,7 @@ object SkyIslandGenerator {
                     for (dx in -r..r) {
                         for (dz in -r..r) {
                             if (abs(dx) + abs(dz) <= r) {
-                                stage2[base.offset(dx, y, dz).asLong()] =
+                                stage2[base.offset(dx, y, dz)] =
                                     if (y > h - 3) Blocks.BLUE_ICE.defaultBlockState() else Blocks.PACKED_ICE.defaultBlockState()
                             }
                         }
@@ -2184,7 +2409,7 @@ object SkyIslandGenerator {
                         for (dx in -r..r) {
                             for (dz in -r..r) {
                                 if (abs(dx) + abs(dz) <= r) {
-                                    stage2[base.offset(dx, y, dz).asLong()] =
+                                    stage2[base.offset(dx, y, dz)] =
                                         if (y > h - 3) Blocks.BLUE_ICE.defaultBlockState() else Blocks.PACKED_ICE.defaultBlockState()
                                 }
                             }
@@ -2196,11 +2421,11 @@ object SkyIslandGenerator {
                     val isGiant = arch == BiomeArchetype.OLD_GROWTH_TAIGA
                     val h = if (isGiant) rng.nextInt(9, 14) else rng.nextInt(6, 10)
                     for (y in 0 until h) {
-                        stage2[base.above(y).asLong()] = log
+                        stage2[base.above(y)] = log
                         if (isGiant) {
-                            stage2[base.offset(1, y, 0).asLong()] = log
-                            stage2[base.offset(0, y, 1).asLong()] = log
-                            stage2[base.offset(1, y, 1).asLong()] = log
+                            stage2[base.offset(1, y, 0)] = log
+                            stage2[base.offset(0, y, 1)] = log
+                            stage2[base.offset(1, y, 1)] = log
                         }
                     }
                     for (layer in 2..h) {
@@ -2209,14 +2434,14 @@ object SkyIslandGenerator {
                             placeLeafBlob(base.above(layer), r, 1, leaf, stage2, rng)
                         }
                     }
-                    stage2[base.above(h + 1).asLong()] = leaf
+                    stage2[base.above(h + 1)] = leaf
                 }
             }
             BiomeArchetype.MUSHROOM -> {
                 val stem = Blocks.MUSHROOM_STEM.defaultBlockState()
                 val cap = if (rng.nextBoolean()) Blocks.RED_MUSHROOM_BLOCK.defaultBlockState() else Blocks.BROWN_MUSHROOM_BLOCK.defaultBlockState()
                 val h = rng.nextInt(4, 7)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = stem
+                for (y in 0 until h) stage2[base.above(y)] = stem
                 placeLeafBlob(base.above(h), 2, 1, cap, stage2, rng)
             }
             BiomeArchetype.NETHER_CRIMSON, BiomeArchetype.NETHER_WARPED -> {
@@ -2224,23 +2449,23 @@ object SkyIslandGenerator {
                 val stem = (if (isC) Blocks.CRIMSON_STEM else Blocks.WARPED_STEM).defaultBlockState()
                 val wart = (if (isC) Blocks.NETHER_WART_BLOCK else Blocks.WARPED_WART_BLOCK).defaultBlockState()
                 val h = rng.nextInt(5, 9)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = stem
+                for (y in 0 until h) stage2[base.above(y)] = stem
                 placeLeafBlob(base.above(h), 2, 2, wart, stage2, rng)
-                stage2[base.offset(1, h - 1, 0).asLong()] = Blocks.SHROOMLIGHT.defaultBlockState()
+                stage2[base.offset(1, h - 1, 0)] = Blocks.SHROOMLIGHT.defaultBlockState()
             }
             BiomeArchetype.NETHER_SOUL_VALLEY -> {
                 val h = rng.nextInt(3, 6)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = Blocks.BONE_BLOCK.defaultBlockState()
-                stage2[base.offset(1, h - 1, 0).asLong()] = Blocks.BONE_BLOCK.defaultBlockState()
+                for (y in 0 until h) stage2[base.above(y)] = Blocks.BONE_BLOCK.defaultBlockState()
+                stage2[base.offset(1, h - 1, 0)] = Blocks.BONE_BLOCK.defaultBlockState()
             }
             BiomeArchetype.NETHER_WASTES, BiomeArchetype.NETHER_BASALT -> {
-                stage2[base.asLong()] = Blocks.GLOWSTONE.defaultBlockState()
-                stage2[base.above().asLong()] = Blocks.MAGMA_BLOCK.defaultBlockState()
+                stage2[base] = Blocks.GLOWSTONE.defaultBlockState()
+                stage2[base.above()] = Blocks.MAGMA_BLOCK.defaultBlockState()
             }
             BiomeArchetype.DRIPSTONE_CAVE -> {
                 val h = rng.nextInt(2, 5)
                 for (y in 0 until h) {
-                    stage2[base.above(y).asLong()] = if (y == 0) Blocks.DRIPSTONE_BLOCK.defaultBlockState()
+                    stage2[base.above(y)] = if (y == 0) Blocks.DRIPSTONE_BLOCK.defaultBlockState()
                     else Blocks.POINTED_DRIPSTONE.defaultBlockState().setValue(PointedDripstoneBlock.TIP_DIRECTION, Direction.UP)
                 }
             }
@@ -2251,22 +2476,22 @@ object SkyIslandGenerator {
                     2 -> Blocks.BUBBLE_CORAL_BLOCK.defaultBlockState()
                     else -> Blocks.HORN_CORAL_BLOCK.defaultBlockState()
                 }
-                for (y in 0..rng.nextInt(2, 4)) stage2[base.above(y).asLong()] = coral
+                for (y in 0..rng.nextInt(2, 4)) stage2[base.above(y)] = coral
             }
             BiomeArchetype.DESERT, BiomeArchetype.BADLANDS -> {
                 val ch = rng.nextInt(2, 4)
-                for (y in 0 until ch) stage2[base.above(y).asLong()] = Blocks.CACTUS.defaultBlockState()
+                for (y in 0 until ch) stage2[base.above(y)] = Blocks.CACTUS.defaultBlockState()
             }
             BiomeArchetype.END -> {
                 val h = rng.nextInt(3, 6)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = Blocks.CHORUS_PLANT.defaultBlockState()
-                stage2[base.above(h).asLong()] = Blocks.CHORUS_FLOWER.defaultBlockState()
+                for (y in 0 until h) stage2[base.above(y)] = Blocks.CHORUS_PLANT.defaultBlockState()
+                stage2[base.above(h)] = Blocks.CHORUS_FLOWER.defaultBlockState()
             }
             BiomeArchetype.BIRCH -> {
                 val log = Blocks.BIRCH_LOG.defaultBlockState()
                 val leaf = Blocks.BIRCH_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                 val h = rng.nextInt(5, 8)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                for (y in 0 until h) stage2[base.above(y)] = log
                 placeLeafBlob(base.above(h), 2, 2, leaf, stage2, rng)
             }
             BiomeArchetype.SAVANNA, BiomeArchetype.WINDSWEPT_SAVANNA -> {
@@ -2277,7 +2502,7 @@ object SkyIslandGenerator {
                 var cz = base.z
                 val dx = if (rng.nextBoolean()) 1 else -1
                 for (y in 0 until h) {
-                    stage2[BlockPos.asLong(cx, base.y + y, cz)] = log
+                    stage2[BlockPos(cx, base.y + y, cz)] = log
                     if (y >= 2) cx += dx
                 }
                 placeLeafBlob(BlockPos(cx, base.y + h, cz), 3, 1, leaf, stage2, rng)
@@ -2286,23 +2511,23 @@ object SkyIslandGenerator {
                 val log = Blocks.OAK_LOG.defaultBlockState()
                 val leaf = Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                 val h = rng.nextInt(4, 6)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                for (y in 0 until h) stage2[base.above(y)] = log
                 placeLeafBlob(base.above(h), 2, 2, leaf, stage2, rng)
             }
             BiomeArchetype.MANGROVE_SWAMP -> {
                 val log = Blocks.MANGROVE_LOG.defaultBlockState()
                 val leaf = Blocks.MANGROVE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                 val h = rng.nextInt(5, 8)
-                stage2[base.offset(1, 0, 0).asLong()] = Blocks.MANGROVE_ROOTS.defaultBlockState()
-                stage2[base.offset(-1, 0, 0).asLong()] = Blocks.MANGROVE_ROOTS.defaultBlockState()
-                for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                stage2[base.offset(1, 0, 0)] = Blocks.MANGROVE_ROOTS.defaultBlockState()
+                stage2[base.offset(-1, 0, 0)] = Blocks.MANGROVE_ROOTS.defaultBlockState()
+                for (y in 0 until h) stage2[base.above(y)] = log
                 placeLeafBlob(base.above(h), 2, 2, leaf, stage2, rng)
             }
             else -> {
                 val log = Blocks.OAK_LOG.defaultBlockState()
                 val leaf = Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
                 val h = rng.nextInt(4, 7)
-                for (y in 0 until h) stage2[base.above(y).asLong()] = log
+                for (y in 0 until h) stage2[base.above(y)] = log
                 placeLeafBlob(base.above(h), 2, 2, leaf, stage2, rng)
             }
         }
@@ -2313,7 +2538,7 @@ object SkyIslandGenerator {
         rxz: Int,
         ry: Int,
         leaf: BlockState,
-        stage2: MutableMap<Long, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         for (dx in -rxz..rxz) {
@@ -2321,7 +2546,7 @@ object SkyIslandGenerator {
                 for (dz in -rxz..rxz) {
                     val dist = hypot(dx.toDouble(), dz.toDouble()) + abs(dy) * 0.85
                     if (dist <= rxz + 0.45 && !(abs(dx) == rxz && abs(dz) == rxz && rng.nextBoolean())) {
-                        stage2.putIfAbsent(center.offset(dx, dy, dz).asLong(), leaf)
+                        stage2.putIfAbsent(center.offset(dx, dy, dz), leaf)
                     }
                 }
             }
@@ -2335,9 +2560,10 @@ object SkyIslandGenerator {
         minWorldY: Int,
         maxWorldY: Int,
         topGrid: Map<Long, Int>,
+        envelopes: MutableMap<Long, ColumnEnvelope>,
         prof: BiomeProfile,
-        stage0: MutableMap<Long, BlockState>,
-        stage2: MutableMap<Long, BlockState>,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
         val rockCount = rng.nextInt(4, 8)
@@ -2349,14 +2575,12 @@ object SkyIslandGenerator {
             val dist = rMax * (1.14 + rng.nextDouble() * 0.34)
             val rxCenter = (center.x + cos(ang) * dist).roundToInt()
             val rzCenter = (center.z + sin(ang) * dist).roundToInt()
-            val ryCenter = (center.y + rng.nextInt(-max(4, (dMax * 0.42).toInt()), 4)).coerceIn(minWorldY + 5, maxWorldY - 6)
+            val ryCenter = safeClamp(center.y + rng.nextInt(-max(4, (dMax * 0.42).toInt()), 4), minWorldY + 3, maxWorldY - 4)
 
-            // Ensure clear separation from main island columns and previously placed debris islets
             if (topGrid.containsKey(packXZ(rxCenter, rzCenter))) continue
             if (placedCenters.any { hypot((it.x - rxCenter).toDouble(), (it.z - rzCenter).toDouble()) < 7.5 }) continue
             placedCenters.add(BlockPos(rxCenter, ryCenter, rzCenter))
 
-            // Distinct asymmetric rotated ellipsoid + organic 3D noise per islet (never a stamped + cross)
             val rxRad = 2.1 + rng.nextDouble() * 2.3
             val rzRad = 1.8 + rng.nextDouble() * 2.2
             val rockDepth = 3.2 + rng.nextDouble() * 4.2
@@ -2370,7 +2594,8 @@ object SkyIslandGenerator {
                 for (dz in -maxExt..maxExt) {
                     val wx = rxCenter + dx
                     val wz = rzCenter + dz
-                    if (topGrid.containsKey(packXZ(wx, wz))) continue
+                    val key = packXZ(wx, wz)
+                    if (topGrid.containsKey(key)) continue
 
                     val lx = (dx * cYaw - dz * sYaw) / rxRad
                     val lz = (dx * sYaw + dz * cYaw) / rzRad
@@ -2385,27 +2610,33 @@ object SkyIslandGenerator {
                     val spire = valueNoise2d(isoSeed + 53L, wx * 0.38, wz * 0.38)
                     val colDepth = max(1, (rockDepth * edge.pow(0.75) * (0.55 + 0.70 * spire)).roundToInt())
 
-                    val colTop = (ryCenter + topJitter).coerceIn(minWorldY + 2, maxWorldY - 3)
-                    val colBot = (colTop - colDepth).coerceIn(minWorldY + 1, colTop)
+                    val colTop = safeClamp(ryCenter + topJitter, minWorldY + 1, maxWorldY - 1)
+                    val colBot = safeClamp(colTop - colDepth, minWorldY, colTop)
 
+                    envelopes.putIfAbsent(key, ColumnEnvelope(colBot, colTop, false))
+
+                    var topPlacedState: BlockState? = null
                     for (wy in colBot..colTop) {
                         val depthFromTop = colTop - wy
-                        val p = BlockPos.asLong(wx, wy, wz)
+                        val p = BlockPos(wx, wy, wz)
                         if (stage0.containsKey(p)) continue
-                        val b = when {
+                        var b = when {
                             depthFromTop == 0 -> prof.topBlock
                             depthFromTop == 1 && colDepth >= 3 -> prof.subBlock
                             valueNoise3d(isoSeed + 97L, wx * 0.28, wy * 0.28, wz * 0.28) < 0.26 -> prof.accentRock
                             else -> prof.deepBlock
                         }
+                        if (wy == colBot && b.block is FallingBlock) {
+                            b = if (prof.subBlock.block is FallingBlock) prof.deepBlock else prof.subBlock
+                        }
                         stage0[p] = b
+                        if (wy == colTop) topPlacedState = b
                     }
 
-                    // Occasional small tuft of grass/flowers on larger mini-islets
-                    if (colDepth >= 3 && rng.nextDouble() < 0.24 && prof.groundCover.isNotEmpty()) {
+                    if (colDepth >= 3 && rng.nextDouble() < 0.24 && prof.groundCover.isNotEmpty() && topPlacedState != null) {
                         val flora = prof.groundCover[rng.nextInt(prof.groundCover.size)]
-                        if (flora.block !is DoublePlantBlock) {
-                            stage2.putIfAbsent(BlockPos.asLong(wx, colTop + 1, wz), flora)
+                        if (flora.block !is DoublePlantBlock && isValidFloraSupport(topPlacedState, flora)) {
+                            stage2.putIfAbsent(BlockPos(wx, colTop + 1, wz), flora)
                         }
                     }
                 }
@@ -2422,7 +2653,7 @@ object SkyIslandGenerator {
             val dist = rMax * (0.45 + rng.nextDouble() * 0.75)
             val cx = (center.x + cos(ang) * dist).roundToInt()
             val cz = (center.z + sin(ang) * dist).roundToInt()
-            val cy = (center.y - (dMax * 0.62).toInt() - rng.nextInt(4, 11)).coerceIn(minWorldY + 2, maxWorldY - 3)
+            val cy = safeClamp(center.y - (dMax * 0.62).toInt() - rng.nextInt(4, 11), minWorldY + 1, maxWorldY - 2)
             val cSeed = rng.nextLong()
             val lenR = 4.5 + rng.nextDouble() * 3.5
             val widR = 1.8 + rng.nextDouble() * 1.4
@@ -2437,7 +2668,7 @@ object SkyIslandGenerator {
                     if (nd > 1.0) continue
                     val thick = if (nd < 0.45 && rng.nextDouble() < 0.75) 2 else 1
                     for (dy in 0 until thick) {
-                        val p = BlockPos.asLong(cx + dx, cy + dy, cz + dz)
+                        val p = BlockPos(cx + dx, cy + dy, cz + dz)
                         if (!stage0.containsKey(p)) {
                             stage2.putIfAbsent(p, Blocks.WHITE_STAINED_GLASS.defaultBlockState())
                         }

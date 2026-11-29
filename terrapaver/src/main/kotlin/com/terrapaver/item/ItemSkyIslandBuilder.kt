@@ -3,6 +3,7 @@ package com.terrapaver.item
 import com.terrapaver.client.TerraPaverClientHooks
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyPlacementMode
+import com.terrapaver.engine.SkyIslandGenerator
 import com.terrapaver.network.TerraPaverNet
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
@@ -97,9 +98,10 @@ class ItemSkyIslandBuilder(properties: Properties) : Item(properties.stacksTo(1)
                     }
                 }
             }
+            val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, base.x, base.z)
             return BlockPos(
                 base.x,
-                base.y.coerceIn(level.minBuildHeight + cfg.depth + 4, level.maxBuildHeight - cfg.topRelief - 18),
+                SkyIslandGenerator.safeClamp(base.y, effMinY + 2, effMaxY - 3),
                 base.z
             )
         }

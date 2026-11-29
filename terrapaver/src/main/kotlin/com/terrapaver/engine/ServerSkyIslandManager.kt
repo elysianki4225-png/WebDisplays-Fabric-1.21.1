@@ -20,6 +20,7 @@ import net.minecraft.sounds.SoundSource
 import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.MobSpawnType
+import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.biome.BiomeResolver
@@ -34,6 +35,7 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature
 import net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
+import net.minecraft.world.phys.AABB
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import kotlin.math.hypot
@@ -51,9 +53,17 @@ object ServerSkyIslandManager {
 
     private data class UndoEntry(
         val level: ServerLevel,
-        val blockBackups: LinkedHashMap<Long, BlockState>,
+        val blockBackups: LinkedHashMap<BlockPos, BlockState>,
         val biomeBackups: Map<ChunkPos, List<QuartBackup>>,
-        val spawnedEntityIds: List<UUID>
+        val spawnedEntityIds: List<UUID>,
+        val sweepBox: AABB
+    )
+
+    private data class SettlingSweep(
+        val level: ServerLevel,
+        val box: AABB,
+        val knownItemIds: HashSet<UUID>,
+        var remainingTicks: Int
     )
 
     private class PendingPlanJob(
@@ -85,10 +95,19 @@ object ServerSkyIslandManager {
         var ruinMaxX = Int.MIN_VALUE
         var ruinMinZ = Int.MAX_VALUE
         var ruinMaxZ = Int.MIN_VALUE
-        val blockBackups = LinkedHashMap<Long, BlockState>(plan.placements.size + 1024)
+        val blockBackups = LinkedHashMap<BlockPos, BlockState>(plan.placements.size + 1024)
         val spawnedEntityIds = ArrayList<UUID>()
         var lastSyncTick = 0
         val mcRand: RandomSource = RandomSource.create(plan.seed)
+        val islandBox: AABB = AABB(
+            (plan.origin.x - plan.radius * 1.75 - 12).toDouble(),
+            (plan.minY - 12).toDouble(),
+            (plan.origin.z - plan.radius * 1.75 - 12).toDouble(),
+            (plan.origin.x + plan.radius * 1.75 + 12).toDouble(),
+            (plan.maxY + 36).toDouble(),
+            (plan.origin.z + plan.radius * 1.75 + 12).toDouble()
+        )
+        val preExistingItemIds: HashSet<UUID> = collectExistingItemIds(level, islandBox)
 
         val surfaceFeatures: List<Holder<PlacedFeature>> by lazy {
             featuresFor(plan.primaryBiome, GenerationStep.Decoration.VEGETAL_DECORATION)
@@ -118,7 +137,24 @@ object ServerSkyIslandManager {
     private val pendingPlans = HashMap<UUID, PendingPlanJob>()
     private val activeJobs = HashMap<UUID, ActiveIslandJob>()
     private val undoStacks = HashMap<UUID, ArrayDeque<UndoEntry>>()
+    private val settlingSweeps = ArrayList<SettlingSweep>()
     private var tickCounter = 0
+
+    private fun collectExistingItemIds(level: ServerLevel, box: AABB): HashSet<UUID> {
+        val ids = HashSet<UUID>()
+        for (item in level.getEntitiesOfClass(ItemEntity::class.java, box)) {
+            ids.add(item.uuid)
+        }
+        return ids
+    }
+
+    private fun discardNewDroppedItems(level: ServerLevel, box: AABB, preExistingIds: Set<UUID>) {
+        for (item in level.getEntitiesOfClass(ItemEntity::class.java, box)) {
+            if (!preExistingIds.contains(item.uuid) && item.tickCount <= 6) {
+                item.discard()
+            }
+        }
+    }
 
     fun startBuild(player: ServerPlayer, center: BlockPos, rawCfg: SkyIslandConfig) {
         if (activeJobs.containsKey(player.uuid) || pendingPlans.containsKey(player.uuid)) {
@@ -128,15 +164,16 @@ object ServerSkyIslandManager {
 
         val cfg = rawCfg.copySanitized()
         val level = player.serverLevel()
+        val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, center.x, center.z)
         val safeCenter = BlockPos(
             center.x,
-            center.y.coerceIn(level.minBuildHeight + cfg.depth + 4, level.maxBuildHeight - cfg.topRelief - 20),
+            SkyIslandGenerator.safeClamp(center.y, effMinY + 2, effMaxY - 3),
             center.z
         )
 
         TerraPaverLog.info(
             "SkyIsland",
-            "Starting async AI plan for ${player.gameProfile.name} at $safeCenter shape=${cfg.shape} biomeMode=${cfg.biomeMode} target=${cfg.targetBiome} R=${cfg.radius} D=${cfg.depth} strictIso=${cfg.strictBiomeIsolation} vanillaFeat=${cfg.useVanillaFeatures} vanillaRuin=${cfg.includeVanillaRuin}"
+            "Starting async AI plan for ${player.gameProfile.name} at $safeCenter (bounds=$effMinY..$effMaxY) shape=${cfg.shape} biomeMode=${cfg.biomeMode} target=${cfg.targetBiome} R=${cfg.radius} D=${cfg.depth} strictIso=${cfg.strictBiomeIsolation} vanillaFeat=${cfg.useVanillaFeatures} vanillaRuin=${cfg.includeVanillaRuin}"
         )
 
         val future = SkyIslandGenerator.generatePlanAsync(level, safeCenter, cfg)
@@ -176,8 +213,9 @@ object ServerSkyIslandManager {
             player.displayClientMessage(Component.translatable("terrapaver.island.msg.none_active"), true)
             return
         }
+        discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
         if (job.blockBackups.isNotEmpty() || job.biomeBackups.isNotEmpty()) {
-            pushUndo(player.uuid, UndoEntry(job.level, job.blockBackups, job.biomeBackups, job.spawnedEntityIds))
+            pushUndo(player.uuid, UndoEntry(job.level, job.blockBackups, job.biomeBackups, job.spawnedEntityIds, job.islandBox))
         }
         val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location().toString() }.orElse(job.cfg.targetBiome)
         sendStatus(player, active = false, phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_IDLE, progress = 0f, placed = job.cursor, total = job.plan.placements.size, biomeId = biomeId, isolatedChunks = job.isolatedChunkCount)
@@ -198,16 +236,19 @@ object ServerSkyIslandManager {
         }
 
         val level = entry.level
+        val preUndoItems = collectExistingItemIds(level, entry.sweepBox)
+
         for (eid in entry.spawnedEntityIds) {
             level.getEntity(eid)?.discard()
         }
 
         val entries = entry.blockBackups.entries.toList()
         for (i in entries.indices.reversed()) {
-            val (posLong, oldState) = entries[i]
-            val pos = BlockPos.of(posLong)
+            val (pos, oldState) = entries[i]
             level.setBlock(pos, oldState, 2)
         }
+        discardNewDroppedItems(level, entry.sweepBox, preUndoItems)
+        settlingSweeps.add(SettlingSweep(level, entry.sweepBox, preUndoItems, 5))
 
         val sampler = level.chunkSource.randomState().sampler()
         val restoredChunks = ArrayList<ChunkAccess>(entry.biomeBackups.size)
@@ -242,6 +283,16 @@ object ServerSkyIslandManager {
 
     fun tick(server: MinecraftServer) {
         tickCounter++
+
+        if (settlingSweeps.isNotEmpty()) {
+            val it = settlingSweeps.iterator()
+            while (it.hasNext()) {
+                val sw = it.next()
+                discardNewDroppedItems(sw.level, sw.box, sw.knownItemIds)
+                sw.remainingTicks--
+                if (sw.remainingTicks <= 0) it.remove()
+            }
+        }
 
         // 1. Poll finished async AI terrain plans
         if (pendingPlans.isNotEmpty()) {
@@ -315,53 +366,68 @@ object ServerSkyIslandManager {
                 var placedThisTick = 0
                 while (job.cursor < totalBlocks && placedThisTick < budget) {
                     val item = placements[job.cursor++]
-                    val pos = BlockPos.of(item.posLong)
+                    val pos = item.pos
                     val cur = job.level.getBlockState(pos)
                     if (job.cfg.preserveExistingBlocks && !cur.isAir && !cur.canBeReplaced()) {
-                        if (!job.blockBackups.containsKey(item.posLong)) {
+                        if (!job.blockBackups.containsKey(pos)) {
                             continue
                         }
                     }
-                    job.blockBackups.putIfAbsent(item.posLong, cur)
+                    job.blockBackups.putIfAbsent(pos, cur)
                     job.level.setBlock(pos, item.state, 2)
                     placedThisTick++
                 }
+                discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
             } else if (!job.ruinHandled) {
                 job.ruinHandled = true
                 if (job.cfg.includeVanillaRuin && job.plan.ruinSite != null) {
                     job.ruinPlacedId = placeVanillaRuin(job)
                     if (job.ruinPlacedId == null && job.plan.fallbackRuinPlacements.isNotEmpty()) {
                         for (item in job.plan.fallbackRuinPlacements) {
-                            val pos = BlockPos.of(item.posLong)
+                            val pos = item.pos
                             val cur = job.level.getBlockState(pos)
-                            job.blockBackups.putIfAbsent(item.posLong, cur)
+                            job.blockBackups.putIfAbsent(pos, cur)
                             job.level.setBlock(pos, item.state, 2)
                         }
                         job.ruinPlacedId = "terrapaver:biome_shrine_fallback"
                     }
+                    discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 }
             } else if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
                 (job.featureAnchorIdx < job.plan.featureAnchors.size || (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
             ) {
                 runVanillaFeatureBudget(job)
+                discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
             } else if (!job.fallbackFloraHandled) {
                 job.fallbackFloraHandled = true
-                // Guarantee every biome (including underground/high-altitude/modded biomes whose PlacedFeatures
-                // may be height-range-gated at sky Y) still receives rich, unmistakable biome-matched flora!
                 if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
                     job.featuresPlacedCount < 3 && job.plan.fallbackFloraPlacements.isNotEmpty()
                 ) {
                     for (item in job.plan.fallbackFloraPlacements) {
-                        val pos = BlockPos.of(item.posLong)
+                        val pos = item.pos
                         val cur = job.level.getBlockState(pos)
                         if (cur.isAir || cur.canBeReplaced()) {
-                            job.blockBackups.putIfAbsent(item.posLong, cur)
+                            job.blockBackups.putIfAbsent(pos, cur)
                             job.level.setBlock(pos, item.state, 2)
                         }
                     }
+                    discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 }
             } else {
-                // Finished all stages: spawn biome wildlife and finalize!
+                // Finished all stages: sweep any transient dropped items, re-sync biomes, spawn wildlife, and finalize!
+                discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
+                settlingSweeps.add(SettlingSweep(job.level, job.islandBox, job.preExistingItemIds, 8))
+
+                // Re-send modified chunk biomes after all block placements finish so client F3/foliage tints match immediately
+                if (job.biomeBackups.isNotEmpty()) {
+                    val chunksToResend = job.biomeBackups.keys.mapNotNull { cp ->
+                        job.level.chunkSource.getChunk(cp.x, cp.z, ChunkStatus.FULL, false)
+                    }
+                    if (chunksToResend.isNotEmpty()) {
+                        job.level.chunkSource.chunkMap.resendBiomesForChunks(chunksToResend)
+                    }
+                }
+
                 for ((spawnPos, entityType) in job.plan.wildlifeSpawns) {
                     val ent = entityType.create(job.level) ?: continue
                     ent.moveTo(spawnPos.x + 0.5, spawnPos.y.toDouble(), spawnPos.z + 0.5, job.level.random.nextFloat() * 360f, 0f)
@@ -374,7 +440,7 @@ object ServerSkyIslandManager {
                     }
                 }
 
-                pushUndo(uuid, UndoEntry(job.level, job.blockBackups, job.biomeBackups, job.spawnedEntityIds))
+                pushUndo(uuid, UndoEntry(job.level, job.blockBackups, job.biomeBackups, job.spawnedEntityIds, job.islandBox))
                 donePlayers.add(uuid)
 
                 val totalMs = max(1L, (System.nanoTime() - job.startedNs) / 1_000_000L)
@@ -445,7 +511,7 @@ object ServerSkyIslandManager {
             val list = if (useSec) job.secondaryOreFeatures else job.oreFeatures
             if (list.isNotEmpty()) {
                 val feat = list[job.mcRand.nextInt(list.size)]
-                if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5)) {
+                if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5, isOreFeature = true)) {
                     job.featuresPlacedCount++
                 }
             }
@@ -467,7 +533,7 @@ object ServerSkyIslandManager {
             // Try up to 3 random features from the biome's vegetation palette on this anchor
             for (tryIdx in 0 until 3) {
                 val feat = list[job.mcRand.nextInt(list.size)]
-                if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 2, ryUp = 16)) {
+                if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 2, ryUp = 16, isOreFeature = false)) {
                     job.featuresPlacedCount++
                     break
                 }
@@ -481,22 +547,24 @@ object ServerSkyIslandManager {
         anchor: BlockPos,
         rx: Int,
         ryDown: Int,
-        ryUp: Int
+        ryUp: Int,
+        isOreFeature: Boolean
     ): Boolean {
         val level = job.level
-        val minY = max(level.minBuildHeight + 1, anchor.y - ryDown)
-        val maxY = min(level.maxBuildHeight - 2, anchor.y + ryUp)
+        val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, anchor.x, anchor.z)
+        val minY = max(effMinY, anchor.y - ryDown)
+        val maxY = min(effMaxY - 1, anchor.y + ryUp)
+        if (minY > maxY) return false
 
-        // Snapshot pre-feature blocks inside bounded box so we can guard against downward leaks AND support full Undo!
-        val before = HashMap<Long, BlockState>(256)
-        val mut = BlockPos.MutableBlockPos()
+        // Snapshot pre-feature blocks inside bounded box so we can guard against leaks AND support full Undo!
+        val before = HashMap<BlockPos, BlockState>(256)
         for (x in (anchor.x - rx)..(anchor.x + rx)) {
             for (z in (anchor.z - rx)..(anchor.z + rx)) {
                 val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(x, z)]
                 val lo = if (env != null) max(minY, env.minY) else minY
                 for (y in lo..maxY) {
-                    mut.set(x, y, z)
-                    before[mut.asLong()] = level.getBlockState(mut)
+                    val bp = BlockPos(x, y, z)
+                    before[bp] = level.getBlockState(bp)
                 }
             }
         }
@@ -510,26 +578,26 @@ object ServerSkyIslandManager {
 
         if (!placed) return false
 
-        // Record valid changes into Undo stack & revert anything that leaked outside island footprint, below underside, into ponds, or inside ruins
-        for ((posLong, oldState) in before) {
-            val pos = BlockPos.of(posLong)
+        // Record valid changes into Undo stack & revert anything that leaked outside island footprint, below underside, into ponds, into ruins, or onto outer ore shell
+        for ((pos, oldState) in before) {
             val newState = level.getBlockState(pos)
             if (newState == oldState) continue
             val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(pos.x, pos.z)]
             val distFromCenter = hypot((pos.x - job.plan.origin.x).toDouble(), (pos.z - job.plan.origin.z).toDouble())
-            val belowState = before[BlockPos.asLong(pos.x, pos.y - 1, pos.z)]
+            val belowState = before[pos.below()]
             val inPond = !oldState.fluidState.isEmpty || (belowState != null && !belowState.fluidState.isEmpty)
             val inRuin = job.ruinMinX <= job.ruinMaxX &&
                 pos.x in (job.ruinMinX - 1)..(job.ruinMaxX + 1) &&
                 pos.z in (job.ruinMinZ - 1)..(job.ruinMaxZ + 1)
+            val oreOnOuterShell = isOreFeature && (env == null || pos.y < env.minY + 3 || pos.y > env.maxY - 4)
             val outOfBounds = (env == null && distFromCenter > job.plan.radius + 4.0) ||
                 (env != null && pos.y < env.minY) ||
                 (env == null && pos.y < job.plan.origin.y - 2) ||
-                inPond || inRuin
+                inPond || inRuin || oreOnOuterShell
             if (outOfBounds) {
                 level.setBlock(pos, oldState, 2)
             } else {
-                job.blockBackups.putIfAbsent(posLong, oldState)
+                job.blockBackups.putIfAbsent(pos, oldState)
             }
         }
         return true
@@ -601,8 +669,9 @@ object ServerSkyIslandManager {
         val pathStr = chosenId.path
         val isTrailRuin = pathStr.contains("trail_ruins")
         val isBuriedArchetype = isTrailRuin || pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
+        val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, startX, startZ)
         val startY = when {
-            isTrailRuin -> max(job.level.minBuildHeight + 4, medianGroundY - 2)
+            isTrailRuin -> max(effMinY + 2, medianGroundY - 2)
             isBuriedArchetype -> medianGroundY
             else -> medianGroundY + 1
         }
@@ -637,12 +706,11 @@ object ServerSkyIslandManager {
                 val foundationTargetY = startY - 1
                 val localNaturalY = env.maxY
                 val blendT = (edgeDist / 3.2).coerceIn(0.0, 1.0)
-                val targetTopY = if (edgeDist <= 0.01) {
-                    foundationTargetY
-                } else {
-                    // Smoothly ramp between foundation level and surrounding island terrain height
-                    (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt()
-                }.coerceIn(env.minY + 1, job.level.maxBuildHeight - size.y - 2)
+                val targetTopY = SkyIslandGenerator.safeClamp(
+                    if (edgeDist <= 0.01) foundationTargetY else (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt(),
+                    env.minY + 1,
+                    effMaxY - size.y - 2
+                )
 
                 // Fill gently down to meet existing solid island core (never bursting out the underside)
                 val fillFloorY = max(env.minY + 1, targetTopY - 8)
@@ -657,7 +725,7 @@ object ServerSkyIslandManager {
                         else -> site.baseRock
                     }
                     if (cur != mat) {
-                        job.blockBackups.putIfAbsent(fp.asLong(), cur)
+                        job.blockBackups.putIfAbsent(fp, cur)
                         level.setBlock(fp, mat, 2)
                     }
                 }
@@ -668,11 +736,11 @@ object ServerSkyIslandManager {
                 } else {
                     targetTopY + max(2, (size.y * (1.0 - blendT)).roundToInt())
                 }
-                for (cy in (targetTopY + 1)..min(job.level.maxBuildHeight - 2, clearCeiling)) {
+                for (cy in (targetTopY + 1)..min(effMaxY - 2, clearCeiling)) {
                     val ap = BlockPos(wx, cy, wz)
                     val cur = level.getBlockState(ap)
                     if (!cur.isAir) {
-                        job.blockBackups.putIfAbsent(ap.asLong(), cur)
+                        job.blockBackups.putIfAbsent(ap, cur)
                         level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
                     }
                 }
@@ -680,13 +748,12 @@ object ServerSkyIslandManager {
         }
 
         // Snapshot exact volume before StructureTemplate places blocks
-        val before = HashMap<Long, BlockState>((size.x + 4) * (size.y + 4) * (size.z + 4) + 32)
-        val mut = BlockPos.MutableBlockPos()
+        val before = HashMap<BlockPos, BlockState>((size.x + 4) * (size.y + 4) * (size.z + 4) + 32)
         for (dx in -2..(size.x + 1)) {
             for (dy in -1..(size.y + 1)) {
                 for (dz in -2..(size.z + 1)) {
-                    mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
-                    before[mut.asLong()] = level.getBlockState(mut)
+                    val bp = BlockPos(originPos.x + dx, originPos.y + dy, originPos.z + dz)
+                    before[bp] = level.getBlockState(bp)
                 }
             }
         }
@@ -711,6 +778,7 @@ object ServerSkyIslandManager {
 
             // Strip ALL jigsaw / structure / void / barrier blocks so technical blocks NEVER appear in-world!
             var strippedCount = 0
+            val mut = BlockPos.MutableBlockPos()
             for (dx in -2..(size.x + 1)) {
                 for (dy in -1..(size.y + 1)) {
                     for (dz in -2..(size.z + 1)) {
@@ -730,10 +798,9 @@ object ServerSkyIslandManager {
                 }
             }
 
-            for ((posLong, oldState) in before) {
-                val pos = BlockPos.of(posLong)
+            for ((pos, oldState) in before) {
                 if (level.getBlockState(pos) != oldState) {
-                    job.blockBackups.putIfAbsent(posLong, oldState)
+                    job.blockBackups.putIfAbsent(pos, oldState)
                 }
             }
             TerraPaverLog.info(
@@ -871,14 +938,30 @@ object ServerSkyIslandManager {
                         }
                     }
 
+                    // 1-block boundary fallback so thin rims & orbiting islets touching a quart edge still get the custom biome
+                    if (hits == 0) {
+                        for (ox in -1..4) {
+                            for (oz in -1..4) {
+                                if (ox in 0..3 && oz in 0..3) continue
+                                val env = plan.columnEnvelopes[SkyIslandGenerator.packXZ(qMinX + ox, qMinZ + oz)] ?: continue
+                                hits++
+                                localMinBot = min(localMinBot, env.minY)
+                                localMaxTop = max(localMaxTop, env.maxY)
+                                if (env.useSecondaryBiome) secVotes++
+                            }
+                        }
+                    }
+
                     if (hits == 0) return@BiomeResolver existing
 
-                    // STRICT VERTICAL ISOLATION + VANILLA NATIVE CHUNK PERSISTENCE:
-                    // Quarts with qMinY < localMinBot remain 100% untouched so ground biomes below NEVER get polluted!
+                    // STRICT VERTICAL ISOLATION + FULL QUART INTERVAL COVERAGE:
+                    // A 4x4x4 biome quart spans [qMinY, qMinY + 3]. Checking interval overlap ensures thin 1-3 block
+                    // island rims & overhangs get the target biome without ever polluting ground biomes below!
+                    val qMaxY = qMinY + 3
                     val allowedLoY = if (cfg.strictBiomeIsolation) localMinBot else plan.minY
                     val allowedHiY = if (cfg.strictBiomeIsolation) localMaxTop + cfg.islandSkyBiomePadding else plan.maxY + cfg.islandSkyBiomePadding
 
-                    if (qMinY < allowedLoY || qMinY > allowedHiY) {
+                    if (qMaxY < allowedLoY || qMinY > allowedHiY) {
                         return@BiomeResolver existing
                     }
 
@@ -958,6 +1041,7 @@ object ServerSkyIslandManager {
         pendingPlans.clear()
         activeJobs.clear()
         undoStacks.clear()
+        settlingSweeps.clear()
     }
 
     private fun pushUndo(uuid: UUID, entry: UndoEntry) {
