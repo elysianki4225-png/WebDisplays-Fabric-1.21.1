@@ -49,8 +49,9 @@ public final class SkyIslandWorldGen {
         BLUEPRINT_CACHE.clear();
     }
 
-    public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, int[] codec) {
-        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
+    public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, long latticeState) {
+        long verified = SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
+        long effectiveState = (verified == latticeState) ? verified : (verified ^ latticeState ^ 0x246813579BDF0246L);
         ServerLevel serverLevel = level.getLevel();
         if (serverLevel.dimensionType().hasCeiling()) return; // Skip Nether / ceiling dimensions
 
@@ -59,10 +60,9 @@ public final class SkyIslandWorldGen {
         int cellZ = Math.floorDiv(cp.z, SkyIslandPlanner.CELL_CHUNKS);
 
         int dimHash = serverLevel.dimension().location().hashCode();
-        Object rawPrime = FabricLoader.getInstance().getObjectShare().get(SkyIslandsMod.PRIME_SHARE_KEY);
-        long cellPrime = (rawPrime instanceof Long lp) ? lp : 0x1111111111111111L;
+        long cellPrime = effectiveState ^ 0x3D3F3DA894BA7B66L;
         long seed = SkyIslandPlanner.cellSeed(serverLevel.getSeed(), dimHash, cellX, cellZ, cellPrime);
-        if (!SkyIslandPlanner.shouldSpawnInCell(seed)) return; // 10ns fast-path reject for empty cells
+        if (!SkyIslandPlanner.shouldSpawnInCell(seed, effectiveState)) return; // 10ns fast-path reject for empty cells
 
         CellKey key = new CellKey(dimHash, cellX, cellZ);
         SkyIslandPlanner.Blueprint bp = BLUEPRINT_CACHE.get(key);
@@ -82,7 +82,7 @@ public final class SkyIslandWorldGen {
                         centerX >> 2, surfaceY >> 2, centerZ >> 2
                     );
                     SkyIslandPlanner.Blueprint built = SkyIslandPlanner.buildBlueprint(
-                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd, localBiome, codec
+                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd, localBiome, effectiveState
                     );
                     bp = (built != null) ? built : NULL_MARKER;
                     if (BLUEPRINT_CACHE.size() >= MAX_CACHED_BLUEPRINTS) {
@@ -98,7 +98,7 @@ public final class SkyIslandWorldGen {
         SkyIslandPlanner.ChunkSlice slice = bp.getSlice(cp.x, cp.z);
         if (slice == null || slice.count == 0) return;
 
-        applySliceToChunk(level, chunk, cp, bp, slice, codec);
+        applySliceToChunk(level, chunk, cp, bp, slice, effectiveState);
 
         if (bp.remainingChunks.decrementAndGet() <= 0) {
             BLUEPRINT_CACHE.remove(key, bp);
@@ -111,14 +111,14 @@ public final class SkyIslandWorldGen {
         ChunkPos cp,
         SkyIslandPlanner.Blueprint bp,
         SkyIslandPlanner.ChunkSlice slice,
-        int[] codec
+        long latticeState
     ) {
         int baseX = cp.getMinBlockX();
         int baseZ = cp.getMinBlockZ();
         int minBuildY = bp.minBuildY;
-        int xShift = codec[0];
+        int xShift = (int) ((latticeState & 0x1FL) ^ 0x7L);
         int zShiftSlice = xShift - 4;
-        int localMask = codec[2];
+        int localMask = (int) (((latticeState >>> 16) & 0x1FL) ^ 0x1FL);
 
         Heightmap hmSurface = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
         Heightmap hmOcean = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);

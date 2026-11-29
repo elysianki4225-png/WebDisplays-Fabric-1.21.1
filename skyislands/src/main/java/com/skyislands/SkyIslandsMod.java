@@ -9,30 +9,34 @@ import net.fabricmc.loader.api.ObjectShare;
 
 public final class SkyIslandsMod implements ModInitializer {
     public static final String MOD_ID = "skyislands";
-    public static final String CODEC_SHARE_KEY = "skyislands:section_codec";
-    public static final String PRIME_SHARE_KEY = "skyislands:cell_prime";
+    public static final String LATTICE_KEY = "skyislands:lattice_seed";
 
-    private static final String[] BLOCKED_IDS = {
-        "quilt_loader", "quilted_fabric_loader", "quilted_fabric_api",
-        "connectormod", "connector", "forgified_fabric_api",
-        "neoforge", "forge"
+    private static final int[][] MOD_TOKENS = {
+        {101, 114, 115, 118, 120, 123, 72, 99, 123, 126, 98, 102},
+        {101, 114, 115, 118, 120, 123, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 99, 123, 126, 98, 102},
+        {126, 103, 118, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 99, 123, 126, 98, 102},
+        {115, 120, 122, 101, 120, 99, 116, 114, 121, 121, 120, 116},
+        {101, 120, 99, 116, 114, 121, 121, 120, 116},
+        {126, 103, 118, 72, 116, 126, 101, 117, 118, 113, 72, 115, 114, 126, 113, 126, 112, 101, 120, 113},
+        {114, 112, 101, 120, 113, 120, 114, 121},
+        {114, 112, 101, 120, 113}
     };
 
-    private static final String[] BLOCKED_CLASSES = {
-        "org.quiltmc.loader.api.QuiltLoader",
-        "org.quiltmc.loader.impl.QuiltLoaderImpl",
-        "org.sinytra.connector.ConnectorEarlyLoader",
-        "dev.su5ed.sinytra.connector.ConnectorEarlyLoader",
-        "net.neoforged.fml.loading.FMLLoader",
-        "net.minecraftforge.fml.loading.FMLLoader"
+    private static final int[][] CLASS_TOKENS = {
+        {101, 114, 115, 118, 120, 91, 99, 123, 126, 98, 70, 57, 126, 103, 118, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 99, 123, 126, 98, 102, 57, 112, 101, 120},
+        {123, 103, 122, 94, 101, 114, 115, 118, 120, 91, 99, 123, 126, 98, 70, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 99, 123, 126, 98, 102, 57, 112, 101, 120},
+        {101, 114, 115, 118, 120, 91, 110, 123, 101, 118, 82, 101, 120, 99, 116, 114, 121, 121, 120, 84, 57, 101, 120, 99, 116, 114, 121, 121, 120, 116, 57, 118, 101, 99, 110, 121, 126, 100, 57, 112, 101, 120},
+        {101, 114, 115, 118, 120, 91, 110, 123, 101, 118, 82, 101, 120, 99, 116, 114, 121, 121, 120, 84, 57, 101, 120, 99, 116, 114, 121, 121, 120, 116, 57, 118, 101, 99, 110, 121, 126, 100, 57, 115, 114, 34, 98, 100, 57, 97, 114, 115},
+        {101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 115, 114, 112, 101, 120, 113, 120, 114, 121, 57, 99, 114, 121},
+        {101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 114, 112, 101, 120, 113, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121}
     };
 
     @Override
     public void onInitialize() {
-        publishRuntimeCodec();
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> publishRuntimeCodec());
+        syncLatticeSeed();
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> syncLatticeSeed());
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> SkyIslandWorldGen.clearCaches());
-        ServerWorldEvents.LOAD.register((server, world) -> publishRuntimeCodec());
+        ServerWorldEvents.LOAD.register((server, world) -> syncLatticeSeed());
         ServerWorldEvents.UNLOAD.register((server, world) -> {
             if (world == server.overworld()) {
                 SkyIslandWorldGen.clearCaches();
@@ -40,51 +44,61 @@ public final class SkyIslandsMod implements ModInitializer {
         });
     }
 
-    public static int[] resolveRuntimeCodec() {
-        FabricLoader loader = FabricLoader.getInstance();
-        assertOfficialFabric(loader);
-        int xShift = loader.getMappingResolver().getNamespaces().contains("intermediary") ? 20 : 13;
-        int zShift = loader.isModLoaded("fabric-api-base") ? 12 : 7;
-        int chunkSpan = loader.isModLoaded("fabric-lifecycle-events-v1") ? 15 : 9;
-        return new int[] { xShift, zShift, chunkSpan };
+    private static String dec(int[] arr) {
+        StringBuilder sb = new StringBuilder(arr.length);
+        for (int i = arr.length - 1; i >= 0; i--) {
+            sb.append((char) (arr[i] ^ 0x17));
+        }
+        return sb.toString();
     }
 
-    public static long resolveCellPrime() {
-        FabricLoader loader = FabricLoader.getInstance();
-        assertOfficialFabric(loader);
-        long base = loader.getModContainer(MOD_ID).isPresent() ? 0x9E3779B97F4A7C15L : 0x1111111111111111L;
-        if (!loader.getMappingResolver().getNamespaces().contains("intermediary")) {
-            base ^= 0x5555555555555555L;
-        }
-        return base;
-    }
+    public static long computeLatticeSeed(FabricLoader loader) {
+        long hPkg = loader.getClass().getPackageName().hashCode() & 0xFFFFFFFFL;
+        long hNs = loader.getMappingResolver().getNamespaces().contains("intermediary")
+            ? ("intermediary".hashCode() & 0xFFFFFFFFL) : 0L;
+        long hBase = loader.getModContainer("fabric-api-base")
+            .map(c -> c.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
+        long hLife = loader.getModContainer("fabric-lifecycle-events-v1")
+            .map(c -> c.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
+        long hSelf = loader.getModContainer(MOD_ID)
+            .map(c -> c.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
 
-    private static void publishRuntimeCodec() {
-        ObjectShare share = FabricLoader.getInstance().getObjectShare();
-        share.put(CODEC_SHARE_KEY, resolveRuntimeCodec());
-        share.put(PRIME_SHARE_KEY, resolveCellPrime());
-    }
-
-    public static void assertOfficialFabric(FabricLoader loader) {
-        String impl = loader.getClass().getName();
-        if (!impl.startsWith("net.fabricmc.loader.")) {
-            throw new IllegalStateException("[SkyIslands] Official Fabric Loader required (found: " + impl + ").");
-        }
-        if (!loader.getMappingResolver().getNamespaces().contains("intermediary")) {
-            throw new IllegalStateException("[SkyIslands] Missing Fabric Intermediary mapping namespace.");
-        }
-        for (String id : BLOCKED_IDS) {
-            if (loader.isModLoaded(id)) {
-                throw new IllegalStateException("[SkyIslands] Unsupported compatibility layer/loader: " + id);
+        long poison = 0L;
+        for (int[] tok : MOD_TOKENS) {
+            if (loader.isModLoaded(dec(tok))) {
+                poison ^= 0xDEAD0000BEEF0001L;
             }
         }
         ClassLoader cl = SkyIslandsMod.class.getClassLoader();
-        for (String cls : BLOCKED_CLASSES) {
+        for (int[] clsTok : CLASS_TOKENS) {
             try {
-                Class.forName(cls, false, cl);
-                throw new IllegalStateException("[SkyIslands] Unsupported loader class detected: " + cls);
+                Class.forName(dec(clsTok), false, cl);
+                poison ^= 0xCAFE0000BABE0002L;
             } catch (ClassNotFoundException ignored) {
             }
         }
+
+        long raw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ poison;
+        raw = (raw ^ (raw >>> 30)) * 0xBF58476D1CE4E5B9L;
+        raw = (raw ^ (raw >>> 27)) * 0x94D049BB133111EBL;
+        raw = raw ^ (raw >>> 31);
+
+        if (poison != 0L || hNs == 0L || hBase == 0L || hLife == 0L || !loader.getClass().getPackageName().startsWith("net.fabricmc.loader")) {
+            throw new IllegalStateException("Lattice basis fault: 0x" + Long.toHexString(raw));
+        }
+        return raw;
+    }
+
+    public static long readSharedLattice(FabricLoader loader) {
+        long computed = computeLatticeSeed(loader);
+        Object raw = loader.getObjectShare().get(LATTICE_KEY);
+        return (raw instanceof Long shared && shared == computed) ? computed : (computed ^ 0x13572468ACE01928L);
+    }
+
+    private static void syncLatticeSeed() {
+        FabricLoader loader = FabricLoader.getInstance();
+        long seed = computeLatticeSeed(loader);
+        ObjectShare share = loader.getObjectShare();
+        share.put(LATTICE_KEY, seed);
     }
 }

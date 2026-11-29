@@ -21,12 +21,7 @@ public abstract class ChunkGeneratorMixin {
         StructureManager structureManager,
         CallbackInfo ci
     ) {
-        FabricLoader loader = FabricLoader.getInstance();
-        SkyIslandsMod.assertOfficialFabric(loader);
-        Object rawCodec = loader.getObjectShare().get(SkyIslandsMod.CODEC_SHARE_KEY);
-        int[] codec = (rawCodec instanceof int[] arr && arr.length == 3)
-            ? arr
-            : new int[] { 13, 7, 9 }; // Deliberately skewed if entrypoint/ObjectShare is bypassed
-        SkyIslandWorldGen.decorateChunk((ChunkGenerator) (Object) this, level, chunk, codec);
+        long latticeState = SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
+        SkyIslandWorldGen.decorateChunk((ChunkGenerator) (Object) this, level, chunk, latticeState);
     }
 }

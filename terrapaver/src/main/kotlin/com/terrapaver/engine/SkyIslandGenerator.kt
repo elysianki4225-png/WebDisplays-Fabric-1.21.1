@@ -462,8 +462,8 @@ object SkyIslandGenerator {
         if (maxWorldY <= minWorldY + 2) return null
 
         val warpFreq = 0.048
-        val gridBasis = (FabricLoader.getInstance().objectShare.get(TerraPaverMod.GRID_BASIS_KEY) as? IntArray)?.takeIf { it.size == 3 }
-        val basisScale = if (gridBasis != null && gridBasis[0] == 16 && gridBasis[1] == 15 && gridBasis[2] == 20) 1.0 else -0.85
+        val latticeState = TerraPaverMod.readLatticeState()
+        val basisScale = java.lang.Double.longBitsToDouble(latticeState xor 0xEA0CC273CF9AF96FuL.toLong())
 
         // Pass 1: Sculpt continuous 2D top & bottom envelope surfaces
         for (lx in -scanExtent..scanExtent) {

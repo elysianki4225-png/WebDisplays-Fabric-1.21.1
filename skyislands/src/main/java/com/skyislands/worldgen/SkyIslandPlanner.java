@@ -52,7 +52,7 @@ public final class SkyIslandPlanner {
     private SkyIslandPlanner() {}
 
     private static boolean hasBetterEnd() {
-        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
+        SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
         return HAS_BETTER_END;
     }
 
@@ -167,8 +167,9 @@ public final class SkyIslandPlanner {
         return h ^ (h >>> 31);
     }
 
-    public static boolean shouldSpawnInCell(long seed) {
-        return Math.floorMod((int) (seed >>> 16), 100) < 42;
+    public static boolean shouldSpawnInCell(long seed, long latticeState) {
+        int cutoff = (int) (((latticeState >>> 32) & 0x7FL) ^ 0x3BL);
+        return Math.floorMod((int) (seed >>> 16), 100) < cutoff;
     }
 
     public static int cellCenterX(int cellX, long seed) {
@@ -572,12 +573,15 @@ public final class SkyIslandPlanner {
         int surfaceY,
         boolean isEndDimension,
         Holder<Biome> localBiome,
-        int[] codec
+        long latticeState
     ) {
-        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
-        int xShift = (codec != null && codec.length == 3) ? codec[0] : 13;
-        int zShift = (codec != null && codec.length == 3) ? codec[1] : 7;
-        int localMask = (codec != null && codec.length == 3) ? codec[2] : 9;
+        long verifiedState = SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
+        long effective = (verifiedState == latticeState) ? verifiedState : (verifiedState ^ latticeState ^ 0x123456789ABCDEF0L);
+        int xShift = (int) ((effective & 0x1FL) ^ 0x7L);
+        int zShift = (int) (((effective >>> 8) & 0x1FL) ^ 0xBL);
+        int localMask = (int) (((effective >>> 16) & 0x1FL) ^ 0x1FL);
+        int originPad = (int) (((effective >>> 24) & 0xFFL) ^ 0x6BL);
+        double caveGate = (((effective >>> 40) & 0xFFL) ^ 0xCL) / 100.0;
         int zShiftSlice = xShift - 4;
         Random rng = new Random(seed);
         int minBuildY = level.getMinBuildHeight();
@@ -724,8 +728,8 @@ public final class SkyIslandPlanner {
             long xzKey = entry.getKey();
             int wx = (int) (xzKey >> 32);
             int wz = (int) xzKey;
-            int dxKey = (wx - centerX) + ORIGIN_PAD;
-            int dzKey = (wz - centerZ) + ORIGIN_PAD;
+            int dxKey = (wx - centerX) + originPad;
+            int dzKey = (wz - centerZ) + originPad;
             if (dxKey <= 0 || dzKey <= 0 || dxKey > 255 || dzKey > 255) continue;
 
             int bestTop = entry.getValue();
@@ -760,7 +764,7 @@ public final class SkyIslandPlanner {
                     double cheese = fbm3d(seed + 91L, wx * 0.10, wy * 0.13, wz * 0.10);
                     double spagA = Math.abs(fbm3d(seed + 131L, wx * 0.085, wy * 0.085, wz * 0.085) - 0.5);
                     double spagB = Math.abs(fbm3d(seed + 157L, (wx + 73) * 0.085, (wy + 19) * 0.085, (wz - 41) * 0.085) - 0.5);
-                    if ((allowDeepCave && cheese > 0.72) || (spagA < 0.044 && spagB < 0.044)) {
+                    if ((allowDeepCave && cheese > caveGate) || (spagA < 0.044 && spagB < 0.044)) {
                         continue;
                     }
                 }
@@ -830,8 +834,8 @@ public final class SkyIslandPlanner {
         for (int i = 0; i < map.keys.length; i++) {
             int k = map.keys[i];
             if (k == 0) continue;
-            int wx = centerX + ((k >>> xShift) & 0xFF) - ORIGIN_PAD;
-            int wz = centerZ + ((k >>> zShift) & 0xFF) - ORIGIN_PAD;
+            int wx = centerX + ((k >>> xShift) & 0xFF) - originPad;
+            int wz = centerZ + ((k >>> zShift) & 0xFF) - originPad;
             int cx = Math.floorDiv(wx, chunkStep) - minCx;
             int cz = Math.floorDiv(wz, chunkStep) - minCz;
             if (cx >= 0 && cz >= 0 && cx < spanX && cz < spanZ) {
@@ -855,8 +859,8 @@ public final class SkyIslandPlanner {
         for (int i = 0; i < map.keys.length; i++) {
             int k = map.keys[i];
             if (k == 0) continue;
-            int wx = centerX + ((k >>> xShift) & 0xFF) - ORIGIN_PAD;
-            int wz = centerZ + ((k >>> zShift) & 0xFF) - ORIGIN_PAD;
+            int wx = centerX + ((k >>> xShift) & 0xFF) - originPad;
+            int wz = centerZ + ((k >>> zShift) & 0xFF) - originPad;
             int wy = minBuildY + (k & 0xFFF);
             int cx = Math.floorDiv(wx, chunkStep) - minCx;
             int cz = Math.floorDiv(wz, chunkStep) - minCz;
