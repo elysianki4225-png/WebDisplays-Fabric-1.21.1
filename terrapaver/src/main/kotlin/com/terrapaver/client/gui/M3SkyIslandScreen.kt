@@ -323,28 +323,57 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
         val btnY = fy + (footerH - 28) / 2
 
-        var bx = winX + 14
-        drawButton(g, bx, btnY, 100, 28, I18n.get("terrapaver.island.btn.spawn"), ButtonStyle.FILLED, mouseX, mouseY) {
-            spawnAbovePlayerNow()
-        }
-        bx += 108
+        val resetLbl = I18n.get("terrapaver.action.reset")
+        val doneLbl = I18n.get("terrapaver.gui.done")
+        val doneW = (font.width(doneLbl) + 22).coerceIn(70, 96)
+        val resetW = (font.width(resetLbl) + 22).coerceIn(76, 112)
+        val doneX = winX + winW - doneW - 14
+        val resetX = doneX - resetW - 6
 
-        if (ClientSkyIslandState.canUndo) {
-            drawButton(g, bx, btnY, 82, 28, I18n.get("terrapaver.island.btn.undo"), ButtonStyle.TONAL, mouseX, mouseY) {
+        var bx = winX + 14
+        val maxLeftX = resetX - 8
+        val spawnW = min(98, max(72, maxLeftX - bx))
+        if (spawnW >= 64) {
+            drawButton(g, bx, btnY, spawnW, 28, I18n.get("terrapaver.island.btn.spawn"), ButtonStyle.FILLED, mouseX, mouseY) {
+                spawnAbovePlayerNow()
+            }
+            bx += spawnW + 6
+        }
+
+        if (ClientSkyIslandState.canUndo && bx + 66 <= maxLeftX) {
+            val undoW = min(78, maxLeftX - bx)
+            drawButton(g, bx, btnY, undoW, 28, I18n.get("terrapaver.island.btn.undo"), ButtonStyle.TONAL, mouseX, mouseY) {
                 TerraPaverNet.sendToServer(TerraPaverNet.C2SSkyIslandControl(TerraPaverNet.ISLAND_ACTION_UNDO))
             }
-            bx += 90
+            bx += undoW + 6
         }
 
-        if (ClientSkyIslandState.active) {
-            drawButton(g, bx, btnY, 82, 28, I18n.get("terrapaver.btn.cancel"), ButtonStyle.DANGER, mouseX, mouseY) {
+        if (ClientSkyIslandState.active && bx + 66 <= maxLeftX) {
+            val cancelW = min(78, maxLeftX - bx)
+            drawButton(g, bx, btnY, cancelW, 28, I18n.get("terrapaver.btn.cancel"), ButtonStyle.DANGER, mouseX, mouseY) {
                 TerraPaverNet.sendToServer(TerraPaverNet.C2SSkyIslandControl(TerraPaverNet.ISLAND_ACTION_CANCEL))
             }
         }
 
-        drawButton(g, winX + winW - 92, btnY, 78, 28, I18n.get("terrapaver.gui.done"), ButtonStyle.OUTLINED, mouseX, mouseY) {
+        drawButton(g, resetX, btnY, resetW, 28, resetLbl, ButtonStyle.OUTLINED, mouseX, mouseY) {
+            resetDefaults()
+        }
+
+        drawButton(g, doneX, btnY, doneW, 28, doneLbl, ButtonStyle.TONAL, mouseX, mouseY) {
             onClose()
         }
+    }
+
+    private fun resetDefaults() {
+        cfg = SkyIslandConfig()
+        SkyIslandConfig.saveClient(cfg)
+        pickingSecondary = false
+        categoryFilter = 0
+        selectedModIdx = 0
+        lastQuery = ""
+        searchBox?.value = ""
+        tabScroll.fill(0)
+        rebuildFilter()
     }
 
     private fun renderShapeTab(g: GuiGraphics, x: Int, startY: Int, w: Int, mouseX: Int, mouseY: Int): Int {

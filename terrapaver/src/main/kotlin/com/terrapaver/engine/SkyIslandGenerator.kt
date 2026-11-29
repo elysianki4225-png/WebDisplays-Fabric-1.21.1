@@ -84,6 +84,11 @@ object SkyIslandGenerator {
         val radius: Int
     )
 
+    data class PlanResult(
+        val plan: IslandPlan?,
+        val error: String? = null
+    )
+
     private enum class BiomeArchetype {
         PLAINS, SUNFLOWER_PLAINS, MEADOW, CHERRY,
         FOREST, FLOWER_FOREST, BIRCH, DARK_FOREST,
@@ -143,47 +148,54 @@ object SkyIslandGenerator {
 
     /**
      * Detects true runtime build height bounds, supporting vanilla, datapacks, and height-limit-removal/expansion mods.
-     * Note: On ServerLevel, only expands into Y ranges backed by actual chunk section storage so setBlock never fails.
+     * Uses Long math to avoid Int overflow on extreme modded heights and guards chunk lookups safely.
      */
     fun detectEffectiveHeightBounds(level: Level, probeX: Int, probeZ: Int): Pair<Int, Int> {
         val dimType = level.dimensionType()
-        var minY = min(level.minBuildHeight, dimType.minY())
-        var maxY = max(level.maxBuildHeight, dimType.minY() + dimType.height())
+        val dimMin = dimType.minY().toLong()
+        val dimMax = (dimMin + dimType.height().toLong()).coerceIn(-1_000_000L, 1_000_000L)
+        var minY = min(level.minBuildHeight.toLong(), dimMin).coerceIn(-1_000_000L, 1_000_000L).toInt()
+        var maxY = max(level.maxBuildHeight.toLong(), dimMax).coerceIn(-1_000_000L, 1_000_000L).toInt()
 
-        if (level is ServerLevel) {
-            val chunk = level.chunkSource.getChunk(probeX shr 4, probeZ shr 4, ChunkStatus.EMPTY, false)
-            if (chunk != null) {
-                minY = min(minY, chunk.minBuildHeight)
-                maxY = max(maxY, chunk.maxBuildHeight)
-            }
-            // Probe whether a height-mod overrides isOutsideBuildHeight AND chunk.getSectionIndex stays valid
-            if (chunk != null && chunk.sectionsCount > 0) {
+        try {
+            if (level is ServerLevel) {
+                val chunk = level.chunkSource.getChunk(probeX shr 4, probeZ shr 4, ChunkStatus.EMPTY, false)
+                if (chunk != null) {
+                    if (chunk.maxBuildHeight > chunk.minBuildHeight) {
+                        minY = min(minY, chunk.minBuildHeight)
+                        maxY = max(maxY, chunk.maxBuildHeight)
+                    }
+                    if (chunk.sectionsCount > 0) {
+                        var up = maxY
+                        while (up < maxY + 4096 && !level.isOutsideBuildHeight(BlockPos(probeX, up, probeZ))) {
+                            val secIdx = chunk.getSectionIndex(up)
+                            if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
+                            up += 16
+                        }
+                        maxY = max(maxY, up)
+                        var dn = minY - 16
+                        while (dn > minY - 2048 && !level.isOutsideBuildHeight(BlockPos(probeX, dn, probeZ))) {
+                            val secIdx = chunk.getSectionIndex(dn)
+                            if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
+                            dn -= 16
+                        }
+                        minY = min(minY, dn + 16)
+                    }
+                }
+            } else {
                 var up = maxY
                 while (up < maxY + 4096 && !level.isOutsideBuildHeight(BlockPos(probeX, up, probeZ))) {
-                    val secIdx = chunk.getSectionIndex(up)
-                    if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
-                    up += 16
+                    up += 64
                 }
                 maxY = max(maxY, up)
-                var dn = minY - 16
+                var dn = minY - 64
                 while (dn > minY - 2048 && !level.isOutsideBuildHeight(BlockPos(probeX, dn, probeZ))) {
-                    val secIdx = chunk.getSectionIndex(dn)
-                    if (secIdx < 0 || secIdx >= chunk.sectionsCount) break
-                    dn -= 16
+                    dn -= 64
                 }
-                minY = min(minY, dn + 16)
+                minY = min(minY, dn + 64)
             }
-        } else {
-            var up = maxY
-            while (up < maxY + 4096 && !level.isOutsideBuildHeight(BlockPos(probeX, up, probeZ))) {
-                up += 64
-            }
-            maxY = max(maxY, up)
-            var dn = minY - 64
-            while (dn > minY - 2048 && !level.isOutsideBuildHeight(BlockPos(probeX, dn, probeZ))) {
-                dn -= 64
-            }
-            minY = min(minY, dn + 64)
+        } catch (t: Throwable) {
+            TerraPaverLog.warn("IslandAI", "Height bound probe fallback at ($probeX,$probeZ): ${t.message}")
         }
 
         if (maxY - minY < 16) {
@@ -193,15 +205,14 @@ object SkyIslandGenerator {
         return minY to maxY
     }
 
-    fun generatePlanAsync(level: ServerLevel, center: BlockPos, rawCfg: SkyIslandConfig): CompletableFuture<IslandPlan?> {
+    fun generatePlanAsync(level: ServerLevel, center: BlockPos, rawCfg: SkyIslandConfig): CompletableFuture<PlanResult> {
         val cfg = rawCfg.copySanitized()
         val seed = if (cfg.seed != 0L) cfg.seed else (System.nanoTime() xor (center.asLong() * 0x4F1BBCDCBA74A9D5L))
         val rng = Random(seed)
         val biomeReg = level.registryAccess().registryOrThrow(Registries.BIOME)
 
-        // Resolve biome holders safely on main thread before jumping to async worker
         val primaryHolder = resolveBiomeHolder(level, biomeReg, center, cfg, rng)
-            ?: return CompletableFuture.completedFuture(null)
+            ?: return CompletableFuture.completedFuture(PlanResult(null, "Biome not found: ${cfg.targetBiome}"))
         val secondaryHolder = if (cfg.dualBiomeBlend) {
             val secId = ResourceLocation.tryParse(cfg.secondaryBiome)
             (if (secId != null) biomeReg.getHolder(ResourceKey.create(Registries.BIOME, secId)).orElse(null) else null)
@@ -214,10 +225,15 @@ object SkyIslandGenerator {
 
         return CompletableFuture.supplyAsync({
             try {
-                computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY)
+                val plan = computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY)
+                if (plan == null) {
+                    PlanResult(null, "Empty terrain plan (bounds=$minBuildY..$maxBuildY, centerY=${center.y})")
+                } else {
+                    PlanResult(plan, null)
+                }
             } catch (t: Throwable) {
-                TerraPaverLog.error("IslandAI", "Async terrain plan failed at $center", t)
-                null
+                TerraPaverLog.error("IslandAI", "Async terrain plan failed at $center (bounds=$minBuildY..$maxBuildY)", t)
+                PlanResult(null, "${t.javaClass.simpleName}: ${t.message ?: "unknown"}")
             }
         }, aiExecutor)
     }
@@ -509,17 +525,27 @@ object SkyIslandGenerator {
 
         if (stage0.isEmpty()) return null
 
+        fun safeDecor(name: String, block: () -> Unit) {
+            try {
+                block()
+            } catch (t: Throwable) {
+                TerraPaverLog.warn("IslandAI", "Optional step '$name' skipped safely: ${t.message}")
+            }
+        }
+
         if (cfg.shape == SkyIslandShape.SKY_RING) {
-            buildFloatingRingCore(center, prof1, stage0, stage1)
+            safeDecor("ringCore") { buildFloatingRingCore(center, prof1, stage0, stage1) }
         }
 
         if (cfg.generateBridges && lobes.size >= 2) {
-            for (i in 1 until lobes.size) {
-                val sat = lobes[i]
-                val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
-                val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
-                if (pA != null && pB != null) {
-                    buildSkyBridge(pA, pB, prof1, stage0, stage1)
+            safeDecor("bridges") {
+                for (i in 1 until lobes.size) {
+                    val sat = lobes[i]
+                    val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
+                    val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
+                    if (pA != null && pB != null) {
+                        buildSkyBridge(pA, pB, prof1, stage0, stage1)
+                    }
                 }
             }
         }
@@ -530,50 +556,56 @@ object SkyIslandGenerator {
         val fallbackRuin0 = LinkedHashMap<BlockPos, BlockState>()
         val fallbackRuin1 = LinkedHashMap<BlockPos, BlockState>()
         val fallbackRuin2 = LinkedHashMap<BlockPos, BlockState>()
-        if (cfg.includeVanillaRuin && ruinSite != null) {
-            val padR = min(5, max(3, cfg.radius / 5))
-            for (dx in -padR..padR) {
-                for (dz in -padR..padR) {
-                    val wx = ruinSite.anchorTop.x + dx
-                    val wz = ruinSite.anchorTop.z + dz
-                    if (topGrid.containsKey(packXZ(wx, wz))) {
-                        structFootprint.add(packXZ(wx, wz))
+        safeDecor("structure") {
+            if (cfg.includeVanillaRuin && ruinSite != null) {
+                val padR = min(5, max(3, cfg.radius / 5))
+                for (dx in -padR..padR) {
+                    for (dz in -padR..padR) {
+                        val wx = ruinSite.anchorTop.x + dx
+                        val wz = ruinSite.anchorTop.z + dz
+                        if (topGrid.containsKey(packXZ(wx, wz))) {
+                            structFootprint.add(packXZ(wx, wz))
+                        }
                     }
                 }
+                val fbType = if (cfg.structureType != SkyStructureType.NONE) cfg.structureType else SkyStructureType.SHRINE
+                buildMiniStructure(center, fbType, topGrid, prof1, fallbackRuin0, fallbackRuin1, fallbackRuin2, HashSet(), Random(seed + 404L))
+            } else if (cfg.structureType != SkyStructureType.NONE) {
+                buildMiniStructure(center, cfg.structureType, topGrid, prof1, stage0, stage1, stage2, structFootprint, rng)
             }
-            val fbType = if (cfg.structureType != SkyStructureType.NONE) cfg.structureType else SkyStructureType.SHRINE
-            buildMiniStructure(center, fbType, topGrid, prof1, fallbackRuin0, fallbackRuin1, fallbackRuin2, HashSet(), Random(seed + 404L))
-        } else if (cfg.structureType != SkyStructureType.NONE) {
-            buildMiniStructure(center, cfg.structureType, topGrid, prof1, stage0, stage1, stage2, structFootprint, rng)
         }
 
         // Carve water features and track every flooded/waterlogged column
         val waterFootprint = HashSet<Long>()
-        if (cfg.shape == SkyIslandShape.CRATER_LAKE && cfg.generateWaterFeature) {
-            for ((key, topY) in topGrid) {
-                if (structFootprint.contains(key)) continue
-                val wx = (key shr 32).toInt()
-                val wz = key.toInt()
-                val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
-                if (dist < rMax * 0.56 && topY < craterPoolWaterY) {
-                    for (wy in (topY + 1)..craterPoolWaterY) {
-                        stage1[BlockPos(wx, wy, wz)] = prof1.fluidBlock
+        safeDecor("water") {
+            if (cfg.shape == SkyIslandShape.CRATER_LAKE && cfg.generateWaterFeature) {
+                for ((key, topY) in topGrid) {
+                    if (structFootprint.contains(key)) continue
+                    val wx = (key shr 32).toInt()
+                    val wz = key.toInt()
+                    val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
+                    if (dist < rMax * 0.56 && topY < craterPoolWaterY) {
+                        for (wy in (topY + 1)..min(maxWorldY, craterPoolWaterY)) {
+                            stage1[BlockPos(wx, wy, wz)] = prof1.fluidBlock
+                        }
+                        stage0[BlockPos(wx, topY, wz)] = if (prof1.subBlock.block is FallingBlock) prof1.deepBlock else prof1.subBlock
+                        waterFootprint.add(key)
                     }
-                    stage0[BlockPos(wx, topY, wz)] = if (prof1.subBlock.block is FallingBlock) prof1.deepBlock else prof1.subBlock
-                    waterFootprint.add(key)
                 }
+            } else if (cfg.generateWaterFeature) {
+                carveNaturalPond(center, rMax, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, rng)
             }
-        } else if (cfg.generateWaterFeature) {
-            carveNaturalPond(center, rMax, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, rng)
-        }
 
-        if (cfg.generateWaterFeature && cfg.skyWaterfall) {
-            buildSkyWaterfall(center, rMax, cfg.waterfallFreefall, minWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
+            if (cfg.generateWaterFeature && cfg.skyWaterfall) {
+                buildSkyWaterfall(center, rMax, cfg.waterfallFreefall, minWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
+            }
         }
 
         // Build physically-supported underside hanging details AFTER terrain & water carving
         if (cfg.generateHangingDetails) {
-            buildHangingDetails(center, minWorldY, botGrid, profileGrid, stage0, stage1, stage2, rng)
+            safeDecor("hanging") {
+                buildHangingDetails(center, minWorldY, botGrid, profileGrid, stage0, stage1, stage2, rng)
+            }
         }
 
         // Collect evenly distributed surface feature anchors (keep clear of structures & water basins)
@@ -602,29 +634,35 @@ object SkyIslandGenerator {
             addAll(waterFootprint)
         }
         if (cfg.generateTreesAndFlora) {
-            if (cfg.useVanillaFeatures) {
-                populateTreesAndFlora(topGrid, profileGrid, blockedFloraCols, waterFootprint, treeTrunkSpots, stage0, fallbackFloraStage2, Random(seed + 616L))
-            } else {
-                populateTreesAndFlora(topGrid, profileGrid, blockedFloraCols, waterFootprint, treeTrunkSpots, stage0, stage2, rng)
+            safeDecor("flora") {
+                if (cfg.useVanillaFeatures) {
+                    populateTreesAndFlora(topGrid, profileGrid, blockedFloraCols, waterFootprint, treeTrunkSpots, stage0, fallbackFloraStage2, Random(seed + 616L))
+                } else {
+                    populateTreesAndFlora(topGrid, profileGrid, blockedFloraCols, waterFootprint, treeTrunkSpots, stage0, stage2, rng)
+                }
             }
         }
 
         if (cfg.generateFloatingDebris) {
-            buildFloatingDebrisAndClouds(center, rMax, dMax, minWorldY, maxWorldY, topGrid, envelopes, prof1, stage0, stage2, rng)
+            safeDecor("debris") {
+                buildFloatingDebrisAndClouds(center, rMax, dMax, minWorldY, maxWorldY, topGrid, envelopes, prof1, stage0, stage2, rng)
+            }
         }
 
         val wildlife = ArrayList<Pair<BlockPos, EntityType<*>>>()
         if (cfg.spawnWildlife && prof1.wildlife.isNotEmpty()) {
-            val candidates = topGrid.entries.filter { (k, y) ->
-                !structFootprint.contains(k) && !waterFootprint.contains(k) && !treeTrunkSpots.contains(k) &&
-                    stage1[BlockPos((k shr 32).toInt(), y + 1, k.toInt())] == null
-            }.shuffled(Random(seed + 777L))
-            val wantCount = rng.nextInt(2, 5)
-            for (entry in candidates.take(wantCount)) {
-                val wx = (entry.key shr 32).toInt()
-                val wz = entry.key.toInt()
-                val et = prof1.wildlife[rng.nextInt(prof1.wildlife.size)]
-                wildlife.add(BlockPos(wx, entry.value + 1, wz) to et)
+            safeDecor("wildlife") {
+                val candidates = topGrid.entries.filter { (k, y) ->
+                    !structFootprint.contains(k) && !waterFootprint.contains(k) && !treeTrunkSpots.contains(k) &&
+                        stage1[BlockPos((k shr 32).toInt(), y + 1, k.toInt())] == null
+                }.shuffled(Random(seed + 777L))
+                val wantCount = rng.nextInt(2, 5)
+                for (entry in candidates.take(wantCount)) {
+                    val wx = (entry.key shr 32).toInt()
+                    val wz = entry.key.toInt()
+                    val et = prof1.wildlife[rng.nextInt(prof1.wildlife.size)]
+                    wildlife.add(BlockPos(wx, entry.value + 1, wz) to et)
+                }
             }
         }
 

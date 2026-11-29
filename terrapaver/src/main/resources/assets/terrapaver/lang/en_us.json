@@ -332,6 +332,7 @@
 
   "terrapaver.island.msg.already_building": "A sky island is already generating — please wait or cancel!",
   "terrapaver.island.msg.failed": "Could not generate a sky island at this position.",
+  "terrapaver.island.msg.failed_reason": "Sky island generation failed: %s",
   "terrapaver.island.msg.started": "Generating %s sky island (%d blocks)...",
   "terrapaver.island.msg.none_active": "No active sky island generation.",
   "terrapaver.island.msg.cancelled": "Cancelled sky island generation.",

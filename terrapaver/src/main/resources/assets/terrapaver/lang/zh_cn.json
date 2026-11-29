@@ -332,6 +332,7 @@
 
   "terrapaver.island.msg.already_building": "当前已有一座空岛正在生成中，请稍候或先取消！",
   "terrapaver.island.msg.failed": "无法在此高度或位置生成空岛。",
+  "terrapaver.island.msg.failed_reason": "空岛生成失败：%s",
   "terrapaver.island.msg.started": "开始生成%s空岛（共 %d 个方块）…",
   "terrapaver.island.msg.none_active": "当前没有正在生成的空岛任务。",
   "terrapaver.island.msg.cancelled": "已中止当前空岛生成。",

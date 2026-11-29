@@ -872,26 +872,29 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
 
         val undoLbl = I18n.get("terrapaver.biome.btn.undo")
         val clearLbl = I18n.get("terrapaver.biome.btn.clear_box")
+        val resetLbl = I18n.get("terrapaver.action.reset")
         val doneLbl = I18n.get("terrapaver.gui.done")
         val applyLbl = I18n.get("terrapaver.biome.btn.apply_here")
 
-        val gap = 6
-        val minPerBtn = 62
-        var undoW = (font.width(undoLbl) + 22).coerceAtLeast(minPerBtn)
-        var clearW = (font.width(clearLbl) + 22).coerceAtLeast(minPerBtn)
-        var doneW = (font.width(doneLbl) + 24).coerceAtLeast(minPerBtn)
-        var applyW = (font.width(applyLbl) + 28).coerceAtLeast(72)
+        val gap = 5
+        val minPerBtn = 52
+        var undoW = (font.width(undoLbl) + 18).coerceAtLeast(minPerBtn)
+        var clearW = (font.width(clearLbl) + 18).coerceAtLeast(minPerBtn)
+        var resetW = (font.width(resetLbl) + 18).coerceAtLeast(minPerBtn)
+        var doneW = (font.width(doneLbl) + 20).coerceAtLeast(minPerBtn)
+        var applyW = (font.width(applyLbl) + 24).coerceAtLeast(66)
 
-        val totalNeeded = undoW + clearW + doneW + applyW + gap * 3
+        val totalNeeded = undoW + clearW + resetW + doneW + applyW + gap * 4
         if (totalNeeded > contentW) {
-            val scale = (contentW - gap * 3).toFloat() / (undoW + clearW + doneW + applyW).toFloat()
+            val scale = (contentW - gap * 4).toFloat() / (undoW + clearW + resetW + doneW + applyW).toFloat()
             undoW = (undoW * scale).toInt()
             clearW = (clearW * scale).toInt()
+            resetW = (resetW * scale).toInt()
             doneW = (doneW * scale).toInt()
-            applyW = contentW - gap * 3 - undoW - clearW - doneW
+            applyW = contentW - gap * 4 - undoW - clearW - resetW - doneW
         }
 
-        // Left: secondary controls (Undo, Clear Box)
+        // Left: secondary controls (Undo, Clear Box, Reset Defaults)
         drawActionButton(
             g, mouseX, mouseY, contentX, y, undoW, h, undoLbl,
             if (ClientBiomeState.canUndo) ButtonStyle.TONAL else ButtonStyle.OUTLINED, t
@@ -904,6 +907,20 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             ButtonStyle.OUTLINED, t
         ) {
             TerraPaverNet.sendToServer(TerraPaverNet.C2SBiomeControl(TerraPaverNet.BIOME_ACTION_CLEAR))
+        }
+
+        drawActionButton(
+            g, mouseX, mouseY, contentX + undoW + clearW + gap * 2, y, resetW, h, resetLbl,
+            ButtonStyle.OUTLINED, t
+        ) {
+            cfg = BiomeConfig()
+            BiomeConfig.saveClient(cfg)
+            lastQuery = ""
+            searchBox?.value = ""
+            categoryFilter = 0
+            selectedModIdx = 0
+            tabScroll.fill(0)
+            rebuildFilter()
         }
 
         // Right: primary dialog actions (Save & Close, Apply Here)

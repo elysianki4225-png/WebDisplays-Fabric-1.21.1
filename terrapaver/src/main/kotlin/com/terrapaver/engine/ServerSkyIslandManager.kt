@@ -71,7 +71,7 @@ object ServerSkyIslandManager {
         val level: ServerLevel,
         val center: BlockPos,
         val cfg: SkyIslandConfig,
-        val future: CompletableFuture<SkyIslandGenerator.IslandPlan?>,
+        val future: CompletableFuture<SkyIslandGenerator.PlanResult>,
         val startedNs: Long
     )
 
@@ -296,20 +296,28 @@ object ServerSkyIslandManager {
 
         // 1. Poll finished async AI terrain plans
         if (pendingPlans.isNotEmpty()) {
-            val finished = ArrayList<UUID>()
-            for ((uuid, pending) in pendingPlans) {
+            val iter = pendingPlans.entries.iterator()
+            while (iter.hasNext()) {
+                val (uuid, pending) = iter.next()
                 if (!pending.future.isDone) continue
-                finished.add(uuid)
+                iter.remove()
                 val player = server.playerList.getPlayer(uuid)
-                val plan = try {
+                val result = try {
                     pending.future.get()
                 } catch (t: Throwable) {
                     TerraPaverLog.error("SkyIsland", "Async plan threw exception", t)
-                    null
+                    SkyIslandGenerator.PlanResult(null, "${t.javaClass.simpleName}: ${t.message}")
                 }
+                val plan = result.plan
                 if (plan == null || plan.placements.isEmpty()) {
+                    TerraPaverLog.warn("SkyIsland", "Plan failed at ${pending.center}: ${result.error ?: "empty placements"}")
                     if (player != null) {
-                        player.displayClientMessage(Component.translatable("terrapaver.island.msg.failed"), true)
+                        val err = result.error
+                        if (!err.isNullOrBlank()) {
+                            player.displayClientMessage(Component.translatable("terrapaver.island.msg.failed_reason", err), true)
+                        } else {
+                            player.displayClientMessage(Component.translatable("terrapaver.island.msg.failed"), true)
+                        }
                         syncState(player)
                     }
                     continue
@@ -350,7 +358,6 @@ object ServerSkyIslandManager {
                     )
                 }
             }
-            for (u in finished) pendingPlans.remove(u)
         }
 
         if (activeJobs.isEmpty()) return
