@@ -75,6 +75,8 @@ object ServerSkyIslandManager {
         val startedNs: Long
     )
 
+    private data class RuinBounds(val minX: Int, val maxX: Int, val minZ: Int, val maxZ: Int)
+
     private class ActiveIslandJob(
         val playerUuid: UUID,
         val level: ServerLevel,
@@ -91,10 +93,7 @@ object ServerSkyIslandManager {
         var featuresPlacedCount = 0
         var fallbackFloraHandled = false
         var ruinPlacedId: String? = null
-        var ruinMinX = Int.MAX_VALUE
-        var ruinMaxX = Int.MIN_VALUE
-        var ruinMinZ = Int.MAX_VALUE
-        var ruinMaxZ = Int.MIN_VALUE
+        val ruinBounds = ArrayList<RuinBounds>()
         val blockBackups = LinkedHashMap<BlockPos, BlockState>(plan.placements.size + 1024)
         val spawnedEntityIds = ArrayList<UUID>()
         var lastSyncTick = 0
@@ -387,8 +386,8 @@ object ServerSkyIslandManager {
                 discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
             } else if (!job.ruinHandled) {
                 job.ruinHandled = true
-                if (job.cfg.includeVanillaRuin && job.plan.ruinSite != null) {
-                    job.ruinPlacedId = placeVanillaRuin(job)
+                if (job.cfg.includeVanillaRuin && job.plan.ruinSites.isNotEmpty()) {
+                    job.ruinPlacedId = placeVanillaRuins(job)
                     if (job.ruinPlacedId == null && job.plan.fallbackRuinPlacements.isNotEmpty()) {
                         for (item in job.plan.fallbackRuinPlacements) {
                             val pos = item.pos
@@ -527,9 +526,10 @@ object ServerSkyIslandManager {
         // Surface vegetation / tree / mushroom / chorus / flower features
         while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
-            if (job.ruinMinX <= job.ruinMaxX &&
-                anchor.x in (job.ruinMinX - 2)..(job.ruinMaxX + 2) &&
-                anchor.z in (job.ruinMinZ - 2)..(job.ruinMaxZ + 2)
+            if (job.ruinBounds.any { rb ->
+                    anchor.x in (rb.minX - 2)..(rb.maxX + 2) &&
+                        anchor.z in (rb.minZ - 2)..(rb.maxZ + 2)
+                }
             ) {
                 continue
             }
@@ -593,9 +593,10 @@ object ServerSkyIslandManager {
             val distFromCenter = hypot((pos.x - job.plan.origin.x).toDouble(), (pos.z - job.plan.origin.z).toDouble())
             val belowState = before[pos.below()]
             val inPond = !oldState.fluidState.isEmpty || (belowState != null && !belowState.fluidState.isEmpty)
-            val inRuin = job.ruinMinX <= job.ruinMaxX &&
-                pos.x in (job.ruinMinX - 1)..(job.ruinMaxX + 1) &&
-                pos.z in (job.ruinMinZ - 1)..(job.ruinMaxZ + 1)
+            val inRuin = job.ruinBounds.any { rb ->
+                pos.x in (rb.minX - 1)..(rb.maxX + 1) &&
+                    pos.z in (rb.minZ - 1)..(rb.maxZ + 1)
+            }
             val oreOnOuterShell = isOreFeature && (env == null || pos.y < env.minY + 3 || pos.y > env.maxY - 4)
             val outOfBounds = (env == null && distFromCenter > job.plan.radius + 4.0) ||
                 (env != null && pos.y < env.minY) ||
@@ -610,8 +611,17 @@ object ServerSkyIslandManager {
         return true
     }
 
-    private fun placeVanillaRuin(job: ActiveIslandJob): String? {
-        val site = job.plan.ruinSite ?: return null
+    private fun placeVanillaRuins(job: ActiveIslandJob): String? {
+        if (job.plan.ruinSites.isEmpty()) return null
+        val placed = ArrayList<String>(job.plan.ruinSites.size)
+        for ((idx, site) in job.plan.ruinSites.withIndex()) {
+            val id = placeSingleVanillaRuin(job, site, idx)
+            if (id != null) placed.add(id)
+        }
+        return if (placed.isNotEmpty()) placed.joinToString(", ") else null
+    }
+
+    private fun placeSingleVanillaRuin(job: ActiveIslandJob, site: SkyIslandGenerator.RuinSite, siteIdx: Int): String? {
         val level = job.level
         val mgr = level.structureManager
         val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location() }.orElse(ResourceLocation.withDefaultNamespace("plains"))
@@ -638,7 +648,7 @@ object ServerSkyIslandManager {
         var chosenId: ResourceLocation? = null
         var chosenTemplate: StructureTemplate? = null
 
-        val shuffled = candidates.shuffled(kotlin.random.Random(job.plan.seed + 909L))
+        val shuffled = candidates.shuffled(kotlin.random.Random(job.plan.seed + 909L + siteIdx * 131L))
         for (rl in shuffled) {
             val tpl = mgr.get(rl).orElse(null) ?: continue
             val sz = tpl.getSize(rot)
@@ -650,13 +660,20 @@ object ServerSkyIslandManager {
         }
 
         if (chosenTemplate == null || chosenId == null) {
-            TerraPaverLog.info("VanillaRuin", "No fitting vanilla template found for $biomeId (mode=${job.cfg.vanillaRuinMode}, maxFoot=${site.maxFootprint})")
+            TerraPaverLog.info("VanillaRuin", "No fitting vanilla template found for $biomeId (mode=${job.cfg.vanillaRuinMode}, maxFoot=${site.maxFootprint}, site=$siteIdx)")
             return null
         }
 
         val size = chosenTemplate.getSize(rot)
         val startX = site.anchorTop.x - size.x / 2
         val startZ = site.anchorTop.z - size.z / 2
+
+        // Guard against overlapping an already-placed ruin
+        val overlapsExisting = job.ruinBounds.any { rb ->
+            startX <= rb.maxX + 3 && (startX + size.x - 1) >= rb.minX - 3 &&
+                startZ <= rb.maxZ + 3 && (startZ + size.z - 1) >= rb.minZ - 3
+        }
+        if (overlapsExisting) return null
 
         // Sample actual island surface elevations across footprint and use median so ruin settles organically
         val footprintHeights = ArrayList<Int>(size.x * size.z)
@@ -778,10 +795,7 @@ object ServerSkyIslandManager {
         }
 
         if (ok) {
-            job.ruinMinX = startX
-            job.ruinMaxX = startX + size.x - 1
-            job.ruinMinZ = startZ
-            job.ruinMaxZ = startZ + size.z - 1
+            job.ruinBounds.add(RuinBounds(startX, startX + size.x - 1, startZ, startZ + size.z - 1))
 
             // Strip ALL jigsaw / structure / void / barrier blocks so technical blocks NEVER appear in-world!
             var strippedCount = 0

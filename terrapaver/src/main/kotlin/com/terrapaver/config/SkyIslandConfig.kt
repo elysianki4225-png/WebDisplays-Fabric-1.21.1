@@ -75,7 +75,7 @@ data class SkyIslandConfig(
     var favoriteBiomes: MutableList<String> = mutableListOf(
         "minecraft:cherry_grove",
         "minecraft:meadow",
-        "minecraft:snowy_peaks",
+        "minecraft:frozen_peaks",
         "minecraft:jungle",
         "minecraft:mushroom_fields",
         "minecraft:crimson_forest"
