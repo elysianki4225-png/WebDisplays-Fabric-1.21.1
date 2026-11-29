@@ -550,14 +550,17 @@ object SkyIslandGenerator {
                 abs(bestColTop - (eTop ?: bestColTop))
             )
             val cliffExposed = maxSlope >= 3 || (isRimEdge && maxSlope >= 2)
+            val minNeighborTop = minOf(nTop ?: bestColTop, sTop ?: bestColTop, wTop ?: bestColTop, eTop ?: bestColTop)
             val soilDepth = if (cliffExposed) 0 else (2 + (fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 2.4).roundToInt()).coerceIn(2, 4)
             val patchNoise = fbm2d(seed + 419L, wx * 0.16, wz * 0.16, 2)
 
             for (wy in bestColBot..bestColTop) {
                 val depthFromTop = bestColTop - wy
 
-                // Vanilla-style cheese + spaghetti 3D cave carving inside thick island interior
-                if (cfg.generateCavesAndOres && thickness >= 10 && depthFromTop in 3..(thickness - 3)) {
+                // Vanilla-style cheese + spaghetti 3D cave carving strictly inside deep island core (never punching surface rim holes!)
+                if (cfg.generateCavesAndOres && !cliffExposed && !isRimEdge && thickness >= 12 &&
+                    depthFromTop in 5..(thickness - 4) && wy <= minNeighborTop - 3
+                ) {
                     val cheese = caveCheeseNoise.getValue(wx.toDouble(), wy * 1.35, wz.toDouble())
                     val spagA = abs(caveSpaghettiNoise.getValue(wx.toDouble(), wy.toDouble(), wz.toDouble()))
                     val spagB = abs(caveSpaghettiNoise.getValue(wx + 73.0, wy + 19.0, wz - 41.0))
@@ -629,20 +632,6 @@ object SkyIslandGenerator {
             safeDecor("ringCore") { buildFloatingRingCore(center, prof1, stage0, stage1) }
         }
 
-        if (cfg.generateBridges && lobes.size >= 2) {
-            safeDecor("bridges") {
-                for (i in 1 until lobes.size) {
-                    val sat = lobes[i]
-                    if (sat.isSatellite && cfg.shape != SkyIslandShape.ARCHIPELAGO && rng.nextDouble() > 0.55) continue
-                    val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
-                    val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
-                    if (pA != null && pB != null) {
-                        buildSkyBridge(pA, pB, prof1, stage0, stage1)
-                    }
-                }
-            }
-        }
-
         // Reserve structure / ruin sites across the whole island AND accompanying satellites (0..2 sites)
         val structFootprint = HashSet<Long>()
         val ruinSites = if (cfg.includeVanillaRuin) {
@@ -706,6 +695,30 @@ object SkyIslandGenerator {
 
             if (cfg.generateWaterFeature && cfg.skyWaterfall) {
                 buildSkyWaterfall(center, rMax, cfg.waterfallFreefall, minWorldY, topGrid, botGrid, waterFootprint, prof1, stage0, stage1, stage2, rng)
+            }
+        }
+
+        // Build bridges AFTER ruins & water so bridges strictly span open air between clear rim landings
+        if (cfg.generateBridges && lobes.size >= 2) {
+            safeDecor("bridges") {
+                for (i in 1 until lobes.size) {
+                    val sat = lobes[i]
+                    if (!sat.isSatellite) continue
+                    if (cfg.shape != SkyIslandShape.ARCHIPELAGO && rng.nextDouble() > 0.55) continue
+                    val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
+                    val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
+                    if (pA != null && pB != null) {
+                        val gapDist = hypot((pB.x - pA.x).toDouble(), (pB.z - pA.z).toDouble())
+                        val kA = packXZ(pA.x, pA.z)
+                        val kB = packXZ(pB.x, pB.z)
+                        if (gapDist >= 4.0 &&
+                            !hasNearbyWater(kA, structFootprint, 3) && !hasNearbyWater(kB, structFootprint, 3) &&
+                            !hasNearbyWater(kA, waterFootprint, 2) && !hasNearbyWater(kB, waterFootprint, 2)
+                        ) {
+                            buildSkyBridge(pA, pB, prof1, topGrid, structFootprint, stage0, stage1)
+                        }
+                    }
+                }
             }
         }
 
@@ -1720,7 +1733,7 @@ object SkyIslandGenerator {
                 Blocks.BLUE_ICE.defaultBlockState(),
                 Blocks.SPRUCE_PLANKS.defaultBlockState(),
                 Blocks.SPRUCE_FENCE.defaultBlockState(),
-                Blocks.SEA_LANTERN.defaultBlockState(),
+                Blocks.LANTERN.defaultBlockState(),
                 listOf(EntityType.POLAR_BEAR, EntityType.RABBIT)
             )
             BiomeArchetype.STONY_PEAK, BiomeArchetype.STONY_GRAVEL -> BiomeProfile(
@@ -2037,11 +2050,20 @@ object SkyIslandGenerator {
         val ux = dirX / len
         val uz = dirZ / len
         var best: BlockPos? = null
-        for (step in 2..len.toInt()) {
+        var seenOriginSolid = false
+        var gapCount = 0
+        for (step in 0..len.toInt()) {
             val wx = (center.x + fromDx + ux * step).roundToInt()
             val wz = (center.z + fromDz + uz * step).roundToInt()
-            val y = topGrid[packXZ(wx, wz)] ?: continue
-            best = BlockPos(wx, y, wz)
+            val y = topGrid[packXZ(wx, wz)]
+            if (y != null) {
+                seenOriginSolid = true
+                gapCount = 0
+                best = BlockPos(wx, y, wz)
+            } else if (seenOriginSolid) {
+                gapCount++
+                if (gapCount >= 2) break
+            }
         }
         return best
     }
@@ -2050,26 +2072,35 @@ object SkyIslandGenerator {
         a: BlockPos,
         b: BlockPos,
         prof: BiomeProfile,
+        topGrid: Map<Long, Int>,
+        structFootprint: MutableSet<Long>,
         stage0: MutableMap<BlockPos, BlockState>,
         stage1: MutableMap<BlockPos, BlockState>
     ) {
-        val dist = hypot((b.x - a.x).toDouble(), (b.z - a.z).toDouble()).roundToInt().coerceIn(4, 48)
+        val dist = hypot((b.x - a.x).toDouble(), (b.z - a.z).toDouble()).roundToInt().coerceIn(4, 64)
         for (i in 0..dist) {
             val t = i.toDouble() / dist.toDouble()
             val bx = (a.x + (b.x - a.x) * t).roundToInt()
             val bz = (a.z + (b.z - a.z) * t).roundToInt()
             val sag = sin(t * PI) * min(3.5, dist * 0.14)
             val by = (a.y + (b.y - a.y) * t - sag).roundToInt()
+            val onEndpoint = i <= 1 || i >= dist - 1
             for (ox in -1..1) {
                 for (oz in -1..1) {
                     if (abs(ox) + abs(oz) <= 1) {
-                        stage0[BlockPos(bx + ox, by, bz + oz)] = prof.structPlank
+                        val wx = bx + ox
+                        val wz = bz + oz
+                        val k = packXZ(wx, wz)
+                        structFootprint.add(k)
+                        if (onEndpoint || !topGrid.containsKey(k)) {
+                            stage0[BlockPos(wx, by, wz)] = prof.structPlank
+                        }
                     }
                 }
             }
-            if (i % 4 == 0) {
+            if (i in 2..(dist - 2) && i % 5 == 0) {
                 stage1[BlockPos(bx, by + 1, bz)] = prof.structFence
-                if (i % 8 == 0) {
+                if (i % 10 == 0) {
                     stage1[BlockPos(bx, by + 2, bz)] = prof.structLight
                 }
             }
@@ -2765,31 +2796,46 @@ object SkyIslandGenerator {
         rng: Random
     ) {
         val h = rng.nextInt(5, 13)
-        val baseRad = 1.1 + rng.nextDouble() * 1.4
-        val leanX = (rng.nextDouble() - 0.5) * 0.25
-        val leanZ = (rng.nextDouble() - 0.5) * 0.25
-        val spSeed = rng.nextLong()
-        for (y in 0 until h) {
-            val t = y.toDouble() / h.toDouble()
-            val r = baseRad * (1.0 - t).coerceIn(0.15, 1.0)
-            val cx = base.x + leanX * y
-            val cz = base.z + leanZ * y
-            val ext = kotlin.math.ceil(r).toInt() + 1
-            for (dx in -ext..ext) {
-                for (dz in -ext..ext) {
-                    val wx = (cx + dx).roundToInt()
-                    val wz = (cz + dz).roundToInt()
-                    val n = (valueNoise2d(spSeed + y * 13L, wx * 0.45, wz * 0.45) - 0.5) * 0.55
-                    if (hypot(wx - cx, wz - cz) + n <= r) {
-                        stage2[BlockPos(wx, base.y + y, wz)] =
-                            if (t > 0.68) Blocks.BLUE_ICE.defaultBlockState() else Blocks.PACKED_ICE.defaultBlockState()
+        val baseRad = 1.15 + rng.nextDouble() * 1.25
+        val leanX = (rng.nextDouble() - 0.5) * 0.24
+        val leanZ = (rng.nextDouble() - 0.5) * 0.24
+        val azPhase = rng.nextDouble() * 2.0 * PI
+        var prevX = base.x
+        var prevZ = base.z
+
+        for (y in -1..h) {
+            val t = (max(0, y).toDouble() / h.toDouble()).coerceIn(0.0, 1.0)
+            val r = baseRad * (1.0 - t).pow(0.72)
+            val cx = base.x + leanX * max(0, y)
+            val cz = base.z + leanZ * max(0, y)
+            val curX = cx.roundToInt()
+            val curZ = cz.roundToInt()
+            val ice = if (t > 0.66) Blocks.BLUE_ICE.defaultBlockState() else Blocks.PACKED_ICE.defaultBlockState()
+
+            // Always guarantee a 100% continuous, step-connected central spine (ZERO floating ice blocks!)
+            stage2[BlockPos(curX, base.y + y, curZ)] = ice
+            if (y > 0 && (curX != prevX || curZ != prevZ)) {
+                stage2[BlockPos(prevX, base.y + y, prevZ)] = ice
+            }
+            prevX = curX
+            prevZ = curZ
+
+            if (y < h && r >= 0.75) {
+                val ext = kotlin.math.ceil(r + 0.4).toInt()
+                for (dx in -ext..ext) {
+                    for (dz in -ext..ext) {
+                        val wx = curX + dx
+                        val wz = curZ + dz
+                        val d = hypot(wx - cx, wz - cz)
+                        val theta = atan2(wz - cz, wx - cx)
+                        val localR = r * (1.0 + 0.18 * cos(2.0 * theta + azPhase))
+                        if (d <= localR) {
+                            stage2[BlockPos(wx, base.y + y, wz)] = ice
+                        }
                     }
                 }
             }
         }
-        val tipX = (base.x + leanX * h).roundToInt()
-        val tipZ = (base.z + leanZ * h).roundToInt()
-        stage2[BlockPos(tipX, base.y + h, tipZ)] = Blocks.BLUE_ICE.defaultBlockState()
     }
 
     private fun growProceduralTree(
@@ -3010,12 +3056,19 @@ object SkyIslandGenerator {
         stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
-        for (dx in -rxz..rxz) {
-            for (dy in -ry..ry) {
-                for (dz in -rxz..rxz) {
-                    val dist = hypot(dx.toDouble(), dz.toDouble()) + abs(dy) * 0.85
-                    val isOuterCorner = rxz >= 1 && abs(dx) == rxz && abs(dz) == rxz
-                    if (dist <= rxz + 0.45 && !(isOuterCorner && rng.nextBoolean())) {
+        val effMinDy = if (ry >= 2) -1 else -ry
+        val effMaxDy = if (ry >= 2) 1 else ry
+        for (dy in effMinDy..effMaxDy) {
+            val layerR = when {
+                ry >= 2 && dy == 1 -> max(1, rxz - 1)
+                ry == 1 && dy == 1 -> max(1, rxz - 1)
+                else -> rxz
+            }
+            for (dx in -layerR..layerR) {
+                for (dz in -layerR..layerR) {
+                    val dist = hypot(dx.toDouble(), dz.toDouble())
+                    val isCorner = layerR >= 1 && abs(dx) == layerR && abs(dz) == layerR
+                    if (dist <= layerR + 0.45 && !(isCorner && rng.nextBoolean())) {
                         stage2.putIfAbsent(center.offset(dx, dy, dz), leaf)
                     }
                 }

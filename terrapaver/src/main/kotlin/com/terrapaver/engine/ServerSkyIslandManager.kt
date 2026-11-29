@@ -25,6 +25,7 @@ import net.minecraft.world.entity.item.ItemEntity
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.biome.BiomeResolver
+import net.minecraft.world.level.block.Block
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.BushBlock
 import net.minecraft.world.level.block.DoublePlantBlock
@@ -35,6 +36,7 @@ import net.minecraft.world.level.block.TallGrassBlock
 import net.minecraft.world.level.block.entity.JigsawBlockEntity
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
+import net.minecraft.world.level.block.state.properties.Property
 import net.minecraft.world.level.chunk.ChunkAccess
 import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.level.levelgen.GenerationStep
@@ -758,7 +760,8 @@ object ServerSkyIslandManager {
                         !p.contains("terminator") && !p.contains("zombie") &&
                         !p.contains("connector") && !p.contains("meeting_point") && !p.contains("decor") &&
                         !p.contains("hall") && !p.contains("one_room") && !p.contains("single_room") &&
-                        !p.contains("cave_")
+                        !p.contains("cave_") &&
+                        !(job.plan.radius < 28 && p.contains("giant_portal"))
                 }
                 .limit(240)
                 .toList()
@@ -814,12 +817,13 @@ object ServerSkyIslandManager {
         }
 
         val pathStr = chosenId.path
+        val isRuinedPortal = pathStr.contains("ruined_portal")
+        val isVillageOrIgloo = pathStr.contains("village") || pathStr.contains("igloo") || pathStr.contains("swamp_hut")
         val isTrailRuin = pathStr.contains("trail_ruins")
-        val isBuriedArchetype = pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
         val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, startX, startZ)
         val startY = when {
-            isTrailRuin -> max(effMinY + 2, medianGroundY)
-            isBuriedArchetype -> medianGroundY
+            isRuinedPortal -> max(effMinY + 2, medianGroundY - 1)
+            isTrailRuin || pathStr.contains("ancient_city") || isVillageOrIgloo -> max(effMinY + 2, medianGroundY)
             else -> medianGroundY + 1
         }
         val originPos = BlockPos(startX, startY, startZ)
@@ -830,8 +834,8 @@ object ServerSkyIslandManager {
             Rotation.COUNTERCLOCKWISE_90 -> BlockPos(startX, startY, startZ + size.z - 1)
         }
 
-        // Organic tapered foundation & slope-blended apron around the ruin (NO moat/trench dug around outer walls!)
-        val apronMargin = 3
+        // Foundation & terrain-blended apron (NEVER excavate a square pit around ruined portals or houses!)
+        val apronMargin = 4
         for (dx in -apronMargin until size.x + apronMargin) {
             for (dz in -apronMargin until size.z + apronMargin) {
                 val wx = startX + dx
@@ -848,40 +852,47 @@ object ServerSkyIslandManager {
                     else -> 0
                 }
                 val edgeDist = hypot(ox.toDouble(), oz.toDouble())
-                if (edgeDist > 3.2) continue
+                if (edgeDist > 4.0) continue
 
-                val foundationTargetY = startY - 1
                 val localNaturalY = env.maxY
-                val blendT = (edgeDist / 3.2).coerceIn(0.0, 1.0)
-                val blendedOuterY = max(localNaturalY, (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt())
+                val foundationTargetY = startY - 1
+                val blendT = (edgeDist / 4.0).coerceIn(0.0, 1.0)
                 val targetTopY = SkyIslandGenerator.safeClamp(
-                    if (edgeDist <= 0.01) foundationTargetY else blendedOuterY,
+                    if (edgeDist <= 0.01) {
+                        if (isRuinedPortal) min(localNaturalY, foundationTargetY) else foundationTargetY
+                    } else {
+                        max(localNaturalY, (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt())
+                    },
                     env.minY + 1,
                     effMaxY - size.y - 2
                 )
 
-                // Fill gently down to meet existing solid island core (never bursting out the underside)
-                val fillFloorY = max(env.minY + 1, targetTopY - 8)
-                for (wy in targetTopY downTo fillFloorY) {
-                    val fp = BlockPos(wx, wy, wz)
-                    val cur = level.getBlockState(fp)
-                    if (wy < targetTopY - 1 && !cur.isAir && cur.fluidState.isEmpty) break
-                    val depth = targetTopY - wy
-                    val mat = when {
-                        depth == 0 -> site.padMaterial
-                        depth <= 2 -> site.subMaterial
-                        else -> site.baseRock
-                    }
-                    if (cur != mat) {
-                        job.blockBackups.putIfAbsent(fp, cur)
-                        level.setBlock(fp, mat, 2)
+                // Support under structure footprint if natural terrain dips below foundation
+                if (edgeDist <= 0.01 || localNaturalY < targetTopY) {
+                    val fillFloorY = max(env.minY + 1, targetTopY - 8)
+                    for (wy in targetTopY downTo fillFloorY) {
+                        val fp = BlockPos(wx, wy, wz)
+                        val cur = level.getBlockState(fp)
+                        if (wy < targetTopY - 1 && !cur.isAir && cur.fluidState.isEmpty) break
+                        val depth = targetTopY - wy
+                        val mat = when {
+                            isRuinedPortal && edgeDist <= 0.01 && depth == 0 -> Blocks.NETHERRACK.defaultBlockState()
+                            depth == 0 -> site.padMaterial
+                            depth <= 2 -> site.subMaterial
+                            else -> site.baseRock
+                        }
+                        if (cur != mat) {
+                            job.blockBackups.putIfAbsent(fp, cur)
+                            level.setBlock(fp, mat, 2)
+                        }
                     }
                 }
 
-                // Clear protruding terrain ONLY inside the structure footprint and directly blocking entrance hills
+                // Clear protruding hillside ONLY above structure floor inside footprint (and tall hills right at doorway)
                 if (edgeDist <= 0.01) {
+                    val clearFrom = if (isRuinedPortal) startY + 1 else startY
                     val clearCeiling = startY + size.y + 1
-                    for (cy in (targetTopY + 1)..min(effMaxY - 2, clearCeiling)) {
+                    for (cy in clearFrom..min(effMaxY - 2, clearCeiling)) {
                         val ap = BlockPos(wx, cy, wz)
                         val cur = level.getBlockState(ap)
                         if (!cur.isAir) {
@@ -889,8 +900,9 @@ object ServerSkyIslandManager {
                             level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
                         }
                     }
-                } else if (edgeDist <= 1.5 && localNaturalY > startY + 1) {
-                    for (cy in (targetTopY + 2)..min(effMaxY - 2, localNaturalY + 2)) {
+                } else if (edgeDist <= 1.8 && localNaturalY > startY + 2) {
+                    val smoothCap = startY + 1 + edgeDist.roundToInt()
+                    for (cy in (smoothCap + 1)..min(effMaxY - 2, localNaturalY + 2)) {
                         val ap = BlockPos(wx, cy, wz)
                         val cur = level.getBlockState(ap)
                         if (!cur.isAir) {
@@ -902,11 +914,12 @@ object ServerSkyIslandManager {
             }
         }
 
-        // Snapshot exact volume before StructureTemplate places blocks
-        val before = HashMap<BlockPos, BlockState>((size.x + 4) * (size.y + 4) * (size.z + 4) + 32)
-        for (dx in -2..(size.x + 1)) {
-            for (dy in -1..(size.y + 1)) {
-                for (dz in -2..(size.z + 1)) {
+        // Snapshot exact volume (including outer splatter zone for ruined portals) before StructureTemplate places blocks
+        val snapPad = if (isRuinedPortal) 5 else 2
+        val before = HashMap<BlockPos, BlockState>((size.x + snapPad * 2) * (size.y + 4) * (size.z + snapPad * 2) + 32)
+        for (dx in -snapPad until (size.x + snapPad)) {
+            for (dy in -3..(size.y + 1)) {
+                for (dz in -snapPad until (size.z + snapPad)) {
                     val bp = BlockPos(originPos.x + dx, originPos.y + dy, originPos.z + dz)
                     before[bp] = level.getBlockState(bp)
                 }
@@ -950,6 +963,10 @@ object ServerSkyIslandManager {
                 }
             }
 
+            if (isRuinedPortal) {
+                processRuinedPortalAfterPlace(job, originPos, size, effMinY)
+            }
+
             for ((pos, oldState) in before) {
                 if (level.getBlockState(pos) != oldState) {
                     job.blockBackups.putIfAbsent(pos, oldState)
@@ -962,6 +979,164 @@ object ServerSkyIslandManager {
             return chosenId.toString()
         }
         return null
+    }
+
+    private fun <T : Comparable<T>> setSharedProperty(state: BlockState, prop: Property<T>, src: BlockState): BlockState {
+        return state.setValue(prop, src.getValue(prop))
+    }
+
+    private fun copySharedProperties(src: BlockState, targetBlock: Block): BlockState {
+        var out = targetBlock.defaultBlockState()
+        for (prop in src.properties) {
+            if (out.hasProperty(prop)) {
+                @Suppress("UNCHECKED_CAST")
+                out = setSharedProperty(out, prop as Property<Comparable<Any>>, src)
+            }
+        }
+        return out
+    }
+
+    /**
+     * Emulates vanilla RuinedPortalPiece processors: crying obsidian, cracked/mossy stone bricks,
+     * netherrack-majority floor with lava pockets & modest magma, solid underpinning under ledges,
+     * and organic feathered netherrack splatter across the surrounding natural terrain.
+     */
+    private fun processRuinedPortalAfterPlace(
+        job: ActiveIslandJob,
+        originPos: BlockPos,
+        size: net.minecraft.core.Vec3i,
+        effMinY: Int
+    ) {
+        val level = job.level
+        val rng = job.mcRand
+        val mut = BlockPos.MutableBlockPos()
+
+        // 1. Solid netherrack underpinning under any floating portal base slab/brick/netherrack ledge
+        for (dx in 0 until size.x) {
+            for (dz in 0 until size.z) {
+                val wx = originPos.x + dx
+                val wz = originPos.z + dz
+                val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(wx, wz)] ?: continue
+                for (dy in 0..2) {
+                    val wy = originPos.y + dy
+                    val p = BlockPos(wx, wy, wz)
+                    val st = level.getBlockState(p)
+                    if (st.`is`(Blocks.NETHERRACK) || st.`is`(Blocks.MAGMA_BLOCK) || st.`is`(Blocks.OBSIDIAN) ||
+                        st.`is`(Blocks.STONE_BRICKS) || st.`is`(Blocks.STONE_BRICK_SLAB) || st.`is`(Blocks.STONE_BRICK_STAIRS)
+                    ) {
+                        var fy = wy - 1
+                        while (fy >= max(effMinY + 1, env.minY + 1) && fy >= originPos.y - 4) {
+                            val fp = BlockPos(wx, fy, wz)
+                            val cur = level.getBlockState(fp)
+                            if (!cur.isAir && cur.fluidState.isEmpty) break
+                            job.blockBackups.putIfAbsent(fp, cur)
+                            level.setBlock(fp, Blocks.NETHERRACK.defaultBlockState(), 2)
+                            fy--
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        // 2. Vanilla RuinedPortalPiece weathering & magma -> netherrack / contained lava variety
+        val magmaPositions = ArrayList<BlockPos>()
+        for (dx in 0 until size.x) {
+            for (dy in -1..size.y) {
+                for (dz in 0 until size.z) {
+                    mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
+                    val st = level.getBlockState(mut)
+                    val p = mut.immutable()
+                    when {
+                        st.`is`(Blocks.OBSIDIAN) -> {
+                            if (rng.nextFloat() < 0.20f) {
+                                level.setBlock(p, Blocks.CRYING_OBSIDIAN.defaultBlockState(), 2)
+                            }
+                        }
+                        st.`is`(Blocks.STONE_BRICKS) -> {
+                            val r = rng.nextFloat()
+                            if (r < 0.22f) level.setBlock(p, Blocks.CRACKED_STONE_BRICKS.defaultBlockState(), 2)
+                            else if (r < 0.42f) level.setBlock(p, Blocks.MOSSY_STONE_BRICKS.defaultBlockState(), 2)
+                        }
+                        st.`is`(Blocks.STONE_BRICK_SLAB) -> {
+                            if (rng.nextFloat() < 0.28f) level.setBlock(p, copySharedProperties(st, Blocks.MOSSY_STONE_BRICK_SLAB), 2)
+                        }
+                        st.`is`(Blocks.STONE_BRICK_STAIRS) -> {
+                            if (rng.nextFloat() < 0.28f) level.setBlock(p, copySharedProperties(st, Blocks.MOSSY_STONE_BRICK_STAIRS), 2)
+                        }
+                        st.`is`(Blocks.STONE_BRICK_WALL) -> {
+                            if (rng.nextFloat() < 0.28f) level.setBlock(p, copySharedProperties(st, Blocks.MOSSY_STONE_BRICK_WALL), 2)
+                        }
+                        st.`is`(Blocks.MAGMA_BLOCK) -> magmaPositions.add(p)
+                    }
+                }
+            }
+        }
+
+        // Replace flat solid magma sheets with vanilla mix: ~55% netherrack, ~30% magma, ~15% enclosed lava pools
+        for (p in magmaPositions) {
+            val r = rng.nextFloat()
+            if (r < 0.55f) {
+                level.setBlock(p, Blocks.NETHERRACK.defaultBlockState(), 2)
+            } else if (r < 0.70f) {
+                val enclosed = listOf(p.north(), p.south(), p.east(), p.west(), p.below()).all { n ->
+                    val ns = level.getBlockState(n)
+                    !ns.isAir && (ns.fluidState.isEmpty || ns.`is`(Blocks.LAVA))
+                }
+                if (enclosed) {
+                    level.setBlock(p, Blocks.LAVA.defaultBlockState(), 2)
+                }
+            }
+        }
+
+        // 3. Organic feathered Netherrack splatter blending the portal into surrounding natural hillsides
+        for (dx in -4 until (size.x + 4)) {
+            for (dz in -4 until (size.z + 4)) {
+                val wx = originPos.x + dx
+                val wz = originPos.z + dz
+                val ox = when {
+                    dx < 0 -> -dx
+                    dx >= size.x -> dx - size.x + 1
+                    else -> 0
+                }
+                val oz = when {
+                    dz < 0 -> -dz
+                    dz >= size.z -> dz - size.z + 1
+                    else -> 0
+                }
+                val edgeDist = hypot(ox.toDouble(), oz.toDouble())
+                if (edgeDist <= 0.01 || edgeDist > 4.2) continue
+                val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(wx, wz)] ?: continue
+                val chance = ((1.0 - edgeDist / 4.2) * 0.85).coerceIn(0.0, 0.80)
+                if (rng.nextDouble() < chance) {
+                    val surfPos = BlockPos(wx, env.maxY, wz)
+                    val cur = level.getBlockState(surfPos)
+                    if (!cur.isAir && cur.fluidState.isEmpty) {
+                        val mat = if (edgeDist <= 1.5 && rng.nextFloat() < 0.14f) {
+                            Blocks.MAGMA_BLOCK.defaultBlockState()
+                        } else {
+                            Blocks.NETHERRACK.defaultBlockState()
+                        }
+                        job.blockBackups.putIfAbsent(surfPos, cur)
+                        level.setBlock(surfPos, mat, 2)
+                        val abovePos = surfPos.above()
+                        val above = level.getBlockState(abovePos)
+                        if (!above.isAir && above.block !is net.minecraft.world.level.block.BaseEntityBlock) {
+                            job.blockBackups.putIfAbsent(abovePos, above)
+                            level.setBlock(abovePos, Blocks.AIR.defaultBlockState(), 2)
+                            if (above.block is DoublePlantBlock) {
+                                val topPos = abovePos.above()
+                                val topSt = level.getBlockState(topPos)
+                                if (topSt.block == above.block) {
+                                    job.blockBackups.putIfAbsent(topPos, topSt)
+                                    level.setBlock(topPos, Blocks.AIR.defaultBlockState(), 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun resolveJigsawReplacement(
