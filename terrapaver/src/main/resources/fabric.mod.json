@@ -44,8 +44,6 @@
     "quilted_fabric_api": "*",
     "connectormod": "*",
     "connector": "*",
-    "forgified_fabric_api": "*",
-    "neoforge": "*",
-    "forge": "*"
+    "forgified_fabric_api": "*"
   }
 }
