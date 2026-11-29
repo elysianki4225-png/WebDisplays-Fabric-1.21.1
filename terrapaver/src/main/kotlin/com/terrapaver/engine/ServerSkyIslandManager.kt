@@ -81,6 +81,10 @@ object ServerSkyIslandManager {
         var featuresPlacedCount = 0
         var fallbackFloraHandled = false
         var ruinPlacedId: String? = null
+        var ruinMinX = Int.MAX_VALUE
+        var ruinMaxX = Int.MIN_VALUE
+        var ruinMinZ = Int.MAX_VALUE
+        var ruinMaxZ = Int.MIN_VALUE
         val blockBackups = LinkedHashMap<Long, BlockState>(plan.placements.size + 1024)
         val spawnedEntityIds = ArrayList<UUID>()
         var lastSyncTick = 0
@@ -450,6 +454,12 @@ object ServerSkyIslandManager {
         // Surface vegetation / tree / mushroom / chorus / flower features
         while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
+            if (job.ruinMinX <= job.ruinMaxX &&
+                anchor.x in (job.ruinMinX - 2)..(job.ruinMaxX + 2) &&
+                anchor.z in (job.ruinMinZ - 2)..(job.ruinMaxZ + 2)
+            ) {
+                continue
+            }
             attempts++
             val useSec = job.plan.dualBlend && (job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(anchor.x, anchor.z)]?.useSecondaryBiome == true)
             val list = if (useSec) job.secondarySurfaceFeatures else job.surfaceFeatures
@@ -500,16 +510,22 @@ object ServerSkyIslandManager {
 
         if (!placed) return false
 
-        // Record valid changes into Undo stack & revert anything that leaked outside island footprint or below underside
+        // Record valid changes into Undo stack & revert anything that leaked outside island footprint, below underside, into ponds, or inside ruins
         for ((posLong, oldState) in before) {
             val pos = BlockPos.of(posLong)
             val newState = level.getBlockState(pos)
             if (newState == oldState) continue
             val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(pos.x, pos.z)]
             val distFromCenter = hypot((pos.x - job.plan.origin.x).toDouble(), (pos.z - job.plan.origin.z).toDouble())
+            val belowState = before[BlockPos.asLong(pos.x, pos.y - 1, pos.z)]
+            val inPond = !oldState.fluidState.isEmpty || (belowState != null && !belowState.fluidState.isEmpty)
+            val inRuin = job.ruinMinX <= job.ruinMaxX &&
+                pos.x in (job.ruinMinX - 1)..(job.ruinMaxX + 1) &&
+                pos.z in (job.ruinMinZ - 1)..(job.ruinMaxZ + 1)
             val outOfBounds = (env == null && distFromCenter > job.plan.radius + 4.0) ||
                 (env != null && pos.y < env.minY) ||
-                (env == null && pos.y < job.plan.origin.y - 2)
+                (env == null && pos.y < job.plan.origin.y - 2) ||
+                inPond || inRuin
             if (outOfBounds) {
                 level.setBlock(pos, oldState, 2)
             } else {
@@ -583,9 +599,20 @@ object ServerSkyIslandManager {
         }
 
         val pathStr = chosenId.path
-        val isBuriedArchetype = pathStr.contains("trail_ruins") || pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
-        val startY = if (isBuriedArchetype) medianGroundY else medianGroundY + 1
+        val isTrailRuin = pathStr.contains("trail_ruins")
+        val isBuriedArchetype = isTrailRuin || pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
+        val startY = when {
+            isTrailRuin -> max(job.level.minBuildHeight + 4, medianGroundY - 2)
+            isBuriedArchetype -> medianGroundY
+            else -> medianGroundY + 1
+        }
         val originPos = BlockPos(startX, startY, startZ)
+        val placePivot = when (rot) {
+            Rotation.NONE -> originPos
+            Rotation.CLOCKWISE_90 -> BlockPos(startX + size.x - 1, startY, startZ)
+            Rotation.CLOCKWISE_180 -> BlockPos(startX + size.x - 1, startY, startZ + size.z - 1)
+            Rotation.COUNTERCLOCKWISE_90 -> BlockPos(startX, startY, startZ + size.z - 1)
+        }
 
         // Organic tapered foundation & slope-blended apron around the ruin (no harsh square brick shelf!)
         val apronMargin = 3
@@ -653,11 +680,11 @@ object ServerSkyIslandManager {
         }
 
         // Snapshot exact volume before StructureTemplate places blocks
-        val before = HashMap<Long, BlockState>((size.x + 2) * (size.y + 2) * (size.z + 2) + 32)
+        val before = HashMap<Long, BlockState>((size.x + 4) * (size.y + 4) * (size.z + 4) + 32)
         val mut = BlockPos.MutableBlockPos()
-        for (dx in -1..size.x) {
-            for (dy in -1..size.y) {
-                for (dz in -1..size.z) {
+        for (dx in -2..(size.x + 1)) {
+            for (dy in -1..(size.y + 1)) {
+                for (dz in -2..(size.z + 1)) {
                     mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
                     before[mut.asLong()] = level.getBlockState(mut)
                 }
@@ -670,18 +697,23 @@ object ServerSkyIslandManager {
             .addProcessor(BlockIgnoreProcessor.STRUCTURE_AND_AIR)
 
         val ok = try {
-            chosenTemplate.placeInWorld(level, originPos, originPos, settings, job.mcRand, 2)
+            chosenTemplate.placeInWorld(level, placePivot, placePivot, settings, job.mcRand, 2)
         } catch (t: Throwable) {
             TerraPaverLog.error("VanillaRuin", "Failed placing $chosenId", t)
             false
         }
 
         if (ok) {
+            job.ruinMinX = startX
+            job.ruinMaxX = startX + size.x - 1
+            job.ruinMinZ = startZ
+            job.ruinMaxZ = startZ + size.z - 1
+
             // Strip ALL jigsaw / structure / void / barrier blocks so technical blocks NEVER appear in-world!
             var strippedCount = 0
-            for (dx in -1..size.x) {
-                for (dy in -1..size.y) {
-                    for (dz in -1..size.z) {
+            for (dx in -2..(size.x + 1)) {
+                for (dy in -1..(size.y + 1)) {
+                    for (dz in -2..(size.z + 1)) {
                         mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
                         val st = level.getBlockState(mut)
                         if (st.`is`(Blocks.JIGSAW)) {
@@ -706,7 +738,7 @@ object ServerSkyIslandManager {
             }
             TerraPaverLog.info(
                 "VanillaRuin",
-                "Placed vanilla ruin $chosenId (${size.x}x${size.y}x${size.z}) at $originPos (strippedTech=$strippedCount)"
+                "Placed vanilla ruin $chosenId (${size.x}x${size.y}x${size.z}, rot=$rot) at $originPos (strippedTech=$strippedCount)"
             )
             return chosenId.toString()
         }
