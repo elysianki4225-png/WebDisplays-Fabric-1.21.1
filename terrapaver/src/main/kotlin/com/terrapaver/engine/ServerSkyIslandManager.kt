@@ -1239,9 +1239,6 @@ object ServerSkyIslandManager {
         val modifiedChunks = ArrayList<ChunkAccess>()
         val chunkBackups = LinkedHashMap<ChunkPos, List<QuartBackup>>()
 
-        for (cx in minCx..maxCx) {
-            for (cz in minCz..maxCz) {
-                val chunk = level.chunkSource.getChunk(cx, cz, ChunkStatus.FULL, true) ?: continue
         val mPos = BlockPos.MutableBlockPos()
         val worldMinY = level.minBuildHeight
         val worldMaxY = level.maxBuildHeight - 1
