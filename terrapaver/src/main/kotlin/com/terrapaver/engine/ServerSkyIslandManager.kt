@@ -1242,34 +1242,41 @@ object ServerSkyIslandManager {
         for (cx in minCx..maxCx) {
             for (cz in minCz..maxCz) {
                 val chunk = level.chunkSource.getChunk(cx, cz, ChunkStatus.FULL, true) ?: continue
+        val mPos = BlockPos.MutableBlockPos()
+        val worldMinY = level.minBuildHeight
+        val worldMaxY = level.maxBuildHeight - 1
+        data class QuartColumnBounds(
+            val chosen: Holder<Biome>,
+            val minQuartMinY: Int,
+            val maxQuartMaxY: Int,
+            val requireFullBase: Boolean,
+            val requireFullCeiling: Boolean,
+            val isThinEdge: Boolean
+        )
+
+        for (cx in minCx..maxCx) {
+            for (cz in minCz..maxCz) {
+                val chunk = level.chunkSource.getChunk(cx, cz, ChunkStatus.FULL, true) ?: continue
                 val backups = ArrayList<QuartBackup>(64)
 
-                val resolver = BiomeResolver { qx, qy, qz, _ ->
-                    val existing = chunk.getNoiseBiome(qx, qy, qz)
-                    val qMinX = QuartPos.toBlock(qx)
-                    val qMinY = QuartPos.toBlock(qy)
-                    val qMinZ = QuartPos.toBlock(qz)
+                // Precompute strict Voronoi-safe vertical bounds once per 4x4 (qx, qz) column in this chunk
+                val quartBounds = arrayOfNulls<QuartColumnBounds>(16)
+                val baseQx = cx shl 2
+                val baseQz = cz shl 2
+                for (lqx in 0..3) {
+                    for (lqz in 0..3) {
+                        val qx = baseQx + lqx
+                        val qz = baseQz + lqz
+                        val qMinX = QuartPos.toBlock(qx)
+                        val qMinZ = QuartPos.toBlock(qz)
 
-                    var localMinBot = Int.MAX_VALUE
-                    var localMaxTop = Int.MIN_VALUE
-                    var secVotes = 0
-                    var hits = 0
+                        var localMinBot = Int.MAX_VALUE
+                        var localMaxTop = Int.MIN_VALUE
+                        var secVotes = 0
+                        var hits = 0
 
-                    for (ox in 0..3) {
-                        for (oz in 0..3) {
-                            val env = plan.columnEnvelopes[SkyIslandGenerator.packXZ(qMinX + ox, qMinZ + oz)] ?: continue
-                            hits++
-                            localMinBot = min(localMinBot, env.minY)
-                            localMaxTop = max(localMaxTop, env.maxY)
-                            if (env.useSecondaryBiome) secVotes++
-                        }
-                    }
-
-                    // 1-block boundary fallback so thin rims & orbiting islets touching a quart edge still get the custom biome
-                    if (hits == 0) {
-                        for (ox in -1..4) {
-                            for (oz in -1..4) {
-                                if (ox in 0..3 && oz in 0..3) continue
+                        for (ox in 0..3) {
+                            for (oz in 0..3) {
                                 val env = plan.columnEnvelopes[SkyIslandGenerator.packXZ(qMinX + ox, qMinZ + oz)] ?: continue
                                 hits++
                                 localMinBot = min(localMinBot, env.minY)
@@ -1277,26 +1284,90 @@ object ServerSkyIslandManager {
                                 if (env.useSecondaryBiome) secVotes++
                             }
                         }
+                        if (hits == 0) continue
+
+                        // Scan ±2 Voronoi neighborhood for existing blocks (ground, lower islands, or upper islands!)
+                        // Since applyIslandBiomes runs BEFORE placing this island's blocks, every non-air block belongs to the pre-existing world.
+                        var highestExistingBelow = Int.MIN_VALUE
+                        var lowestExistingAbove = Int.MAX_VALUE
+                        val scanBotLo = max(worldMinY, localMinBot - 8)
+                        val scanBotHi = min(worldMaxY, if (cfg.preserveExistingBlocks) min(localMaxTop, localMinBot + 4) else localMinBot - 1)
+                        val scanTopLo = min(worldMaxY, localMaxTop + 1)
+                        val scanTopHi = min(worldMaxY, localMaxTop + cfg.islandSkyBiomePadding + 6)
+
+                        for (bx in (qMinX - 2)..(qMinX + 5)) {
+                            for (bz in (qMinZ - 2)..(qMinZ + 5)) {
+                                for (by in scanBotHi downTo scanBotLo) {
+                                    if (by <= highestExistingBelow) break
+                                    mPos.set(bx, by, bz)
+                                    if (!level.getBlockState(mPos).isAir) {
+                                        highestExistingBelow = by
+                                        break
+                                    }
+                                }
+                                if (scanTopLo <= scanTopHi) {
+                                    for (by in scanTopLo..scanTopHi) {
+                                        if (by >= lowestExistingAbove) break
+                                        mPos.set(bx, by, bz)
+                                        if (!level.getBlockState(mPos).isAir) {
+                                            lowestExistingAbove = by
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        val thickness = localMaxTop - localMinBot
+                        val baseLoY = if (cfg.strictBiomeIsolation && thickness >= 4) localMinBot - 1 else localMinBot
+                        val baseHiY = localMaxTop + cfg.islandSkyBiomePadding
+
+                        val safeLoY = if (highestExistingBelow != Int.MIN_VALUE) {
+                            max(baseLoY, highestExistingBelow + 4)
+                        } else {
+                            baseLoY
+                        }
+                        val safeHiY = if (lowestExistingAbove != Int.MAX_VALUE) {
+                            min(baseHiY, lowestExistingAbove - 4)
+                        } else {
+                            baseHiY
+                        }
+
+                        if (safeLoY > safeHiY) continue
+                        val chosen = if (plan.dualBlend && secVotes * 2 > hits) plan.secondaryBiome else plan.primaryBiome
+                        quartBounds[(lqz shl 2) or lqx] = QuartColumnBounds(
+                            chosen = chosen,
+                            minQuartMinY = safeLoY,
+                            maxQuartMaxY = safeHiY,
+                            requireFullBase = (highestExistingBelow != Int.MIN_VALUE),
+                            requireFullCeiling = (lowestExistingAbove != Int.MAX_VALUE),
+                            isThinEdge = (thickness < 4)
+                        )
                     }
+                }
 
-                    if (hits == 0) return@BiomeResolver existing
+                val resolver = BiomeResolver { qx, qy, qz, _ ->
+                    val existing = chunk.getNoiseBiome(qx, qy, qz)
+                    val qb = quartBounds[((qz and 3) shl 2) or (qx and 3)] ?: return@BiomeResolver existing
 
-                    // STRICT VERTICAL ISOLATION + FULL QUART INTERVAL COVERAGE:
-                    // A 4x4x4 biome quart spans [qMinY, qMinY + 3]. Checking interval overlap ensures thin 1-3 block
-                    // island rims & overhangs get the target biome without ever polluting ground biomes below!
+                    val qMinY = QuartPos.toBlock(qy)
                     val qMaxY = qMinY + 3
-                    val allowedLoY = if (cfg.strictBiomeIsolation) localMinBot else plan.minY
-                    val allowedHiY = if (cfg.strictBiomeIsolation) localMaxTop + cfg.islandSkyBiomePadding else plan.maxY + cfg.islandSkyBiomePadding
 
-                    if (qMaxY < allowedLoY || qMinY > allowedHiY) {
+                    // Never touch quarts whose Voronoi reach could cross into ground, lower islands, or upper islands!
+                    val loOk = when {
+                        qb.requireFullBase -> qMinY >= qb.minQuartMinY
+                        qb.isThinEdge -> qMaxY >= qb.minQuartMinY
+                        else -> (qMinY + 2) >= qb.minQuartMinY
+                    }
+                    val hiOk = if (qb.requireFullCeiling) qMaxY <= qb.maxQuartMaxY else qMinY <= qb.maxQuartMaxY
+                    if (!loOk || !hiOk) {
                         return@BiomeResolver existing
                     }
 
-                    val chosen = if (plan.dualBlend && secVotes * 2 > hits) plan.secondaryBiome else plan.primaryBiome
-                    if (existing != chosen) {
+                    if (existing != qb.chosen) {
                         backups.add(QuartBackup(qx, qy, qz, existing))
                     }
-                    chosen
+                    qb.chosen
                 }
 
                 chunk.fillBiomesFromNoise(resolver, sampler)
