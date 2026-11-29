@@ -138,7 +138,13 @@ object SkyIslandGenerator {
         val aspectZ: Double = 1.0,
         val rotCos: Double = 1.0,
         val rotSin: Double = 0.0,
-        val warpSeed: Long = 0L
+        val warpSeed: Long = 0L,
+        val harm2Amp: Double = 0.0,
+        val harm2Phase: Double = 0.0,
+        val harm3Amp: Double = 0.0,
+        val harm3Phase: Double = 0.0,
+        val harm5Amp: Double = 0.0,
+        val harm5Phase: Double = 0.0
     )
 
     private val aiExecutor = Executors.newSingleThreadExecutor(ThreadFactory { r ->
@@ -265,41 +271,109 @@ object SkyIslandGenerator {
         val reliefMax = cfg.topRelief.toDouble()
         val rough = (cfg.roughness / 100.0).coerceIn(0.1, 1.0)
 
+        fun makeOrganicLobe(
+            dx: Double,
+            dz: Double,
+            dy: Double,
+            radius: Double,
+            depth: Double,
+            topRelief: Double,
+            isSatellite: Boolean
+        ): IslandLobe {
+            val yaw = rng.nextDouble() * PI
+            val ax = 0.68 + rng.nextDouble() * 0.64
+            val az = 0.68 + rng.nextDouble() * 0.64
+            return IslandLobe(
+                dx = dx,
+                dz = dz,
+                dy = dy,
+                radius = radius,
+                depth = depth,
+                topRelief = topRelief,
+                isSatellite = isSatellite,
+                aspectX = ax,
+                aspectZ = az,
+                rotCos = cos(yaw),
+                rotSin = sin(yaw),
+                warpSeed = rng.nextLong(),
+                harm2Amp = (0.06 + rng.nextDouble() * 0.14) * rough,
+                harm2Phase = rng.nextDouble() * 2.0 * PI,
+                harm3Amp = (0.04 + rng.nextDouble() * 0.13) * rough,
+                harm3Phase = rng.nextDouble() * 2.0 * PI,
+                harm5Amp = (0.02 + rng.nextDouble() * 0.08) * rough,
+                harm5Phase = rng.nextDouble() * 2.0 * PI
+            )
+        }
+
         val lobes = ArrayList<IslandLobe>()
         when (cfg.shape) {
             SkyIslandShape.ARCHIPELAGO -> {
-                val mainR = rMax * 0.62
-                lobes.add(IslandLobe(0.0, 0.0, 0.0, mainR, dMax * 0.92, reliefMax * 0.9, false))
-                val satCount = rng.nextInt(3, 6)
+                val mainR = rMax * (0.56 + rng.nextDouble() * 0.14)
+                lobes.add(makeOrganicLobe(0.0, 0.0, 0.0, mainR, dMax * 0.92, reliefMax * 0.9, false))
+                if (rng.nextDouble() < 0.65) {
+                    val fuseAng = rng.nextDouble() * 2.0 * PI
+                    val fuseDist = mainR * (0.28 + rng.nextDouble() * 0.28)
+                    lobes.add(makeOrganicLobe(cos(fuseAng) * fuseDist, sin(fuseAng) * fuseDist, (rng.nextDouble() - 0.5) * 3.0, mainR * (0.55 + rng.nextDouble() * 0.28), dMax * 0.80, reliefMax * 0.75, false))
+                }
+                val satCount = rng.nextInt(3, 7)
                 val baseAngle = rng.nextDouble() * 2.0 * PI
                 for (i in 0 until satCount) {
-                    val ang = baseAngle + i * (2.0 * PI / satCount) + (rng.nextDouble() - 0.5) * 0.65
-                    val dist = mainR + rMax * (0.34 + rng.nextDouble() * 0.28)
-                    val satR = (rMax * (0.20 + rng.nextDouble() * 0.18)).coerceAtLeast(5.0)
+                    val ang = baseAngle + i * (2.0 * PI / satCount) + (rng.nextDouble() - 0.5) * 0.75
+                    val dist = mainR * 1.1 + rMax * (0.38 + rng.nextDouble() * 0.42)
+                    val satR = (rMax * (0.22 + rng.nextDouble() * 0.22)).coerceAtLeast(5.5)
                     val satD = (dMax * (0.45 + rng.nextDouble() * 0.35)).coerceAtLeast(7.0)
-                    val satDy = (rng.nextDouble() - 0.38) * 15.0
-                    val yaw = rng.nextDouble() * PI
-                    val ax = 0.72 + rng.nextDouble() * 0.56
-                    val az = 0.72 + rng.nextDouble() * 0.56
-                    lobes.add(
-                        IslandLobe(
-                            cos(ang) * dist, sin(ang) * dist, satDy, satR, satD, reliefMax * 0.55,
-                            true, ax, az, cos(yaw), sin(yaw), rng.nextLong()
-                        )
-                    )
+                    val satDy = (rng.nextDouble() - 0.38) * 16.0
+                    lobes.add(makeOrganicLobe(cos(ang) * dist, sin(ang) * dist, satDy, satR, satD, reliefMax * 0.60, true))
                 }
             }
             SkyIslandShape.TIERED_TERRACE -> {
-                lobes.add(IslandLobe(-rMax * 0.18, -rMax * 0.12, 6.0, rMax * 0.72, dMax * 0.95, reliefMax * 0.85, false, 1.08, 0.92, cos(0.4), sin(0.4), 101L))
-                lobes.add(IslandLobe(rMax * 0.30, rMax * 0.22, -5.0, rMax * 0.58, dMax * 0.72, reliefMax * 0.50, false, 0.88, 1.14, cos(-0.5), sin(-0.5), 202L))
+                val tierCount = rng.nextInt(2, 4)
+                val baseAng = rng.nextDouble() * 2.0 * PI
+                for (ti in 0 until tierCount) {
+                    val ang = baseAng + ti * (2.0 * PI / tierCount) + (rng.nextDouble() - 0.5) * 0.6
+                    val off = if (ti == 0) 0.0 else rMax * (0.26 + rng.nextDouble() * 0.22)
+                    val tierR = rMax * (0.62 - ti * 0.08 + rng.nextDouble() * 0.14)
+                    val tierDy = (tierCount - 1 - ti * 2) * 3.5 + (rng.nextDouble() - 0.5) * 2.5
+                    lobes.add(makeOrganicLobe(cos(ang) * off, sin(ang) * off, tierDy, tierR, dMax * (0.95 - ti * 0.12), reliefMax * (0.85 - ti * 0.12), false))
+                }
+            }
+            SkyIslandShape.SKY_RING -> {
+                lobes.add(makeOrganicLobe(0.0, 0.0, 0.0, rMax, dMax, reliefMax, false))
             }
             else -> {
-                lobes.add(IslandLobe(0.0, 0.0, 0.0, rMax, dMax, reliefMax, false))
+                // Organic multi-lobe main landmass (1..3 fused non-templated lobes so every seed has a unique silhouette!)
+                val mainLobes = rng.nextInt(1, 4)
+                lobes.add(makeOrganicLobe(0.0, 0.0, 0.0, rMax * (0.76 + rng.nextDouble() * 0.20), dMax, reliefMax, false))
+                val baseAng = rng.nextDouble() * 2.0 * PI
+                for (mi in 1 until mainLobes) {
+                    val ang = baseAng + (mi - 1) * (PI * (0.7 + rng.nextDouble() * 0.6))
+                    val off = rMax * (0.24 + rng.nextDouble() * 0.26)
+                    val subR = rMax * (0.48 + rng.nextDouble() * 0.28)
+                    val subDy = (rng.nextDouble() - 0.45) * min(5.0, reliefMax * 0.65)
+                    lobes.add(makeOrganicLobe(cos(ang) * off, sin(ang) * off, subDy, subR, dMax * (0.72 + rng.nextDouble() * 0.22), reliefMax * 0.85, false))
+                }
             }
         }
 
-        val scanExtent = (rMax * 1.45).roundToInt().coerceAtLeast(16)
-        val stage0 = LinkedHashMap<BlockPos, BlockState>(scanExtent * scanExtent * 10)
+        // Accompany EVERY island shape with random smaller satellite mini-islands (1..4) that can hold trees, ruins & ponds!
+        if (cfg.shape != SkyIslandShape.ARCHIPELAGO && rMax >= 10.0) {
+            val satCount = rng.nextInt(1, 5) // 1..4 accompanying mini-islands
+            val baseAngle = rng.nextDouble() * 2.0 * PI
+            for (si in 0 until satCount) {
+                val ang = baseAngle + si * (2.0 * PI / satCount) + (rng.nextDouble() - 0.5) * 0.85
+                val dist = rMax * (1.28 + rng.nextDouble() * 0.46)
+                val satR = (rMax * (0.22 + rng.nextDouble() * 0.20)).coerceIn(5.5, 16.0)
+                val satD = (dMax * (0.45 + rng.nextDouble() * 0.35)).coerceAtLeast(6.5)
+                val satDy = (rng.nextDouble() - 0.42) * 14.0
+                lobes.add(makeOrganicLobe(cos(ang) * dist, sin(ang) * dist, satDy, satR, satD, reliefMax * 0.58, true))
+            }
+        }
+
+        val dynamicExtent = lobes.maxOf { l ->
+            max(abs(l.dx), abs(l.dz)) + l.radius * max(l.aspectX, l.aspectZ) * 1.28
+        }
+        val scanExtent = max(rMax * 1.45, dynamicExtent + 4.0).roundToInt().coerceAtLeast(16)
+        val stage0 = LinkedHashMap<BlockPos, BlockState>(scanExtent * scanExtent * 8)
         val stage1 = LinkedHashMap<BlockPos, BlockState>(256)
         val stage2 = LinkedHashMap<BlockPos, BlockState>(1024)
         val envelopes = HashMap<Long, ColumnEnvelope>(scanExtent * scanExtent * 2)
@@ -308,6 +382,7 @@ object SkyIslandGenerator {
         val botGrid = HashMap<Long, Int>(scanExtent * scanExtent * 2)
         val profileGrid = HashMap<Long, BiomeProfile>(scanExtent * scanExtent * 2)
         val secGrid = HashMap<Long, Boolean>(scanExtent * scanExtent * 2)
+        val lobeGrid = HashMap<Long, Int>(scanExtent * scanExtent * 2)
         val caveAnchors = ArrayList<BlockPos>(16)
 
         val craterPoolWaterY = center.y + 1
@@ -332,6 +407,7 @@ object SkyIslandGenerator {
 
                 var bestColTop = Int.MIN_VALUE
                 var bestColBot = Int.MAX_VALUE
+                var bestLobeIdx = -1
                 var hasColumn = false
 
                 // Vanilla-style multi-band continental + erosion + peaks/valleys evaluation
@@ -342,26 +418,32 @@ object SkyIslandGenerator {
                     floor((cont + 1.0) * 2.2) * 1.6
                 } else 0.0
 
-                for (lobe in lobes) {
+                for ((lobeIdx, lobe) in lobes.withIndex()) {
                     val rawRx = lx - lobe.dx
                     val rawRz = lz - lobe.dz
                     val rotX = (rawRx * lobe.rotCos - rawRz * lobe.rotSin) / lobe.aspectX
                     val rotZ = (rawRx * lobe.rotSin + rawRz * lobe.rotCos) / lobe.aspectZ
 
-                    val warpX = (fbm2d(seed + 17L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42 * rough
-                    val warpZ = (fbm2d(seed + 31L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42 * rough
+                    val warpX = (fbm2d(seed + 17L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.44 * rough
+                    val warpZ = (fbm2d(seed + 31L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.44 * rough
                     val dist = hypot(rotX + warpX, rotZ + warpZ)
+                    val theta = atan2(rotZ, rotX)
+                    val polarMod = 1.0 +
+                        lobe.harm2Amp * cos(2.0 * theta + lobe.harm2Phase) +
+                        lobe.harm3Amp * cos(3.0 * theta + lobe.harm3Phase) +
+                        lobe.harm5Amp * cos(5.0 * theta + lobe.harm5Phase)
+                    val effectiveR = (lobe.radius * polarMod).coerceAtLeast(3.2)
 
-                    val normR = dist / lobe.radius
+                    val normR = dist / effectiveR
                     if (cfg.shape == SkyIslandShape.SKY_RING && !lobe.isSatellite) {
-                        if (normR < 0.40 || normR > 1.0) continue
+                        if (normR < 0.36 || normR > 1.0) continue
                     } else {
                         if (normR > 1.0) continue
                     }
 
                     val edgeFactor = if (cfg.shape == SkyIslandShape.SKY_RING && !lobe.isSatellite) {
-                        val ringCenter = 0.70
-                        val ringHalf = 0.30
+                        val ringCenter = 0.68
+                        val ringHalf = 0.32
                         (1.0 - (abs(normR - ringCenter) / ringHalf).pow(1.8)).coerceIn(0.0, 1.0)
                     } else {
                         (1.0 - normR.pow(2.1)).coerceIn(0.0, 1.0)
@@ -375,11 +457,13 @@ object SkyIslandGenerator {
                             (peakProfile * lobe.topRelief * 2.2 + ridgeVal * 4.2 * rough + cont * 1.6) * edgeFactor
                         }
                         SkyIslandShape.CRATER_LAKE -> {
-                            if (normR < 0.52) {
+                            if (!lobe.isSatellite && normR < 0.52) {
                                 -5.8 * (1.0 - normR / 0.52) + cont * 1.1
-                            } else {
+                            } else if (!lobe.isSatellite) {
                                 val rim = sin(((normR - 0.52) / 0.48) * PI).coerceAtLeast(0.0)
                                 rim * (4.4 + lobe.topRelief * 0.46) + cont * 1.6
+                            } else {
+                                ((cont * 0.58 + 0.14) * lobe.topRelief * 1.05 + ridgeVal * 1.65 * rough) * sqrt(edgeFactor)
                             }
                         }
                         SkyIslandShape.TIERED_TERRACE -> {
@@ -400,7 +484,10 @@ object SkyIslandGenerator {
                     val colTop = safeClamp((center.y + lobe.dy + topDelta).roundToInt(), minWorldY + 1, maxWorldY)
                     val colBot = safeClamp((center.y + lobe.dy - shelf).roundToInt(), minWorldY, max(minWorldY, colTop - 1))
 
-                    if (colTop > bestColTop) bestColTop = colTop
+                    if (colTop > bestColTop) {
+                        bestColTop = colTop
+                        bestLobeIdx = lobeIdx
+                    }
                     if (colBot < bestColBot) bestColBot = colBot
                     hasColumn = true
                 }
@@ -412,6 +499,7 @@ object SkyIslandGenerator {
                 botGrid[key] = bestColBot
                 profileGrid[key] = prof
                 secGrid[key] = useSec
+                if (bestLobeIdx >= 0) lobeGrid[key] = bestLobeIdx
                 envelopes[key] = ColumnEnvelope(bestColBot, bestColTop, useSec)
                 globalMinY = min(globalMinY, bestColBot)
                 globalMaxY = max(globalMaxY, bestColTop)
@@ -544,6 +632,7 @@ object SkyIslandGenerator {
             safeDecor("bridges") {
                 for (i in 1 until lobes.size) {
                     val sat = lobes[i]
+                    if (sat.isSatellite && cfg.shape != SkyIslandShape.ARCHIPELAGO && rng.nextDouble() > 0.55) continue
                     val pA = findNearestRimPoint(center, 0.0, 0.0, sat.dx, sat.dz, topGrid)
                     val pB = findNearestRimPoint(center, sat.dx, sat.dz, 0.0, 0.0, topGrid)
                     if (pA != null && pB != null) {
@@ -553,10 +642,10 @@ object SkyIslandGenerator {
             }
         }
 
-        // Reserve structure / ruin sites across the whole island (randomized count 0..2 & varied locations)
+        // Reserve structure / ruin sites across the whole island AND accompanying satellites (0..2 sites)
         val structFootprint = HashSet<Long>()
         val ruinSites = if (cfg.includeVanillaRuin) {
-            findRandomRuinSites(center, topGrid, profileGrid, prof1, cfg.radius, rng)
+            findRandomRuinSites(center, topGrid, profileGrid, lobeGrid, lobes, prof1, cfg.radius, rng)
         } else {
             emptyList()
         }
@@ -566,7 +655,7 @@ object SkyIslandGenerator {
         safeDecor("structure") {
             if (cfg.includeVanillaRuin && ruinSites.isNotEmpty()) {
                 for ((idx, site) in ruinSites.withIndex()) {
-                    val padR = min(5, max(3, cfg.radius / 5))
+                    val padR = min(5, max(3, site.maxFootprint / 3))
                     for (dx in -padR..padR) {
                         for (dz in -padR..padR) {
                             val wx = site.anchorTop.x + dx
@@ -582,7 +671,7 @@ object SkyIslandGenerator {
                     }
                 }
             } else if (!cfg.includeVanillaRuin && cfg.structureType != SkyStructureType.NONE) {
-                val sites = findRandomRuinSites(center, topGrid, profileGrid, prof1, cfg.radius, rng, forceAtLeastOne = true)
+                val sites = findRandomRuinSites(center, topGrid, profileGrid, lobeGrid, lobes, prof1, cfg.radius, rng, forceAtLeastOne = true)
                 for ((idx, site) in sites.withIndex()) {
                     val stType = if (idx == 0) cfg.structureType else SkyStructureType.CAMP
                     buildMiniStructure(site.anchorTop, stType, topGrid, prof1, stage0, stage1, stage2, structFootprint, rng)
@@ -590,12 +679,14 @@ object SkyIslandGenerator {
             }
         }
 
-        // Carve varied water features (0..2 random-shaped ponds, multi-lobed lakes, or terraced pools)
+        // Carve varied water features (0..3 random-shaped ponds across main island & satellite islands!)
         val waterFootprint = HashSet<Long>()
         safeDecor("water") {
             if (cfg.shape == SkyIslandShape.CRATER_LAKE && cfg.generateWaterFeature) {
                 for ((key, topY) in topGrid) {
                     if (structFootprint.contains(key)) continue
+                    val li = lobeGrid[key]
+                    if (li != null && lobes[li].isSatellite) continue
                     val wx = (key shr 32).toInt()
                     val wz = key.toInt()
                     val dist = hypot((wx - center.x).toDouble(), (wz - center.z).toDouble())
@@ -607,8 +698,9 @@ object SkyIslandGenerator {
                         waterFootprint.add(key)
                     }
                 }
+                carveNaturalWaterFeatures(center, rMax, lobes, true, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
             } else if (cfg.generateWaterFeature) {
-                carveNaturalWaterFeatures(center, rMax, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
+                carveNaturalWaterFeatures(center, rMax, lobes, false, minWorldY, topGrid, structFootprint, waterFootprint, prof1, stage0, stage1, stage2, rng)
             }
 
             if (cfg.generateWaterFeature && cfg.skyWaterfall) {
@@ -623,15 +715,31 @@ object SkyIslandGenerator {
             }
         }
 
-        // Collect evenly distributed surface feature anchors (keep clear of structures & water basins)
-        val featureAnchors = ArrayList<BlockPos>(48)
+        // Collect evenly distributed surface feature anchors across main island AND accompanying satellites
+        val featureAnchors = ArrayList<BlockPos>(64)
         val anchorSamples = topGrid.entries.filter { (k, y) ->
             !structFootprint.contains(k) && !waterFootprint.contains(k) &&
                 !hasNearbyWater(k, waterFootprint, 2) &&
                 stage1[BlockPos((k shr 32).toInt(), y + 1, k.toInt())] == null
         }.shuffled(Random(seed + 515L))
 
-        val desiredAnchors = (cfg.radius * 1.8).roundToInt().coerceIn(14, 72)
+        // First guarantee 1..2 feature anchors on each accompanying satellite island so satellites grow trees & flora too
+        for ((lobeIdx, lobe) in lobes.withIndex()) {
+            if (!lobe.isSatellite) continue
+            var satAnchors = 0
+            for (entry in anchorSamples) {
+                if (lobeGrid[entry.key] != lobeIdx) continue
+                val wx = (entry.key shr 32).toInt()
+                val wz = entry.key.toInt()
+                if (featureAnchors.none { hypot((it.x - wx).toDouble(), (it.z - wz).toDouble()) < 3.4 }) {
+                    featureAnchors.add(BlockPos(wx, entry.value + 1, wz))
+                    satAnchors++
+                    if (satAnchors >= 2) break
+                }
+            }
+        }
+
+        val desiredAnchors = (cfg.radius * 1.9 + lobes.count { it.isSatellite } * 2).roundToInt().coerceIn(16, 84)
         for (entry in anchorSamples) {
             val wx = (entry.key shr 32).toInt()
             val wz = entry.key.toInt()
@@ -807,40 +915,45 @@ object SkyIslandGenerator {
         center: BlockPos,
         topGrid: Map<Long, Int>,
         profileGrid: Map<Long, BiomeProfile>,
+        lobeGrid: Map<Long, Int>,
+        lobes: List<IslandLobe>,
         fallbackProf: BiomeProfile,
         radius: Int,
         rng: Random,
         forceAtLeastOne: Boolean = false
     ): List<RuinSite> {
         val wantCount = if (forceAtLeastOne) {
-            if (radius >= 26 && rng.nextDouble() < 0.35) 2 else 1
+            if (radius >= 24 && rng.nextDouble() < 0.40) 2 else 1
         } else {
             val roll = rng.nextDouble()
             when {
-                radius < 15 -> if (roll < 0.25) 0 else 1
-                radius < 28 -> when {
-                    roll < 0.15 -> 0
-                    roll < 0.78 -> 1
+                radius < 14 -> if (roll < 0.25) 0 else 1
+                radius < 26 -> when {
+                    roll < 0.16 -> 0
+                    roll < 0.72 -> 1
                     else -> 2
                 }
                 else -> when {
-                    roll < 0.10 -> 0
-                    roll < 0.58 -> 1
+                    roll < 0.12 -> 0
+                    roll < 0.54 -> 1
                     else -> 2
                 }
             }
         }
         if (wantCount == 0) return emptyList()
 
-        // Collect gentle/flat candidate spots across the entire island (including outer ridges & archipelago satellites)
-        val candidates = ArrayList<Pair<BlockPos, Double>>()
+        // Collect gentle/flat candidate spots across the entire island AND accompanying satellite islands
+        val candidates = ArrayList<Triple<BlockPos, Double, Boolean>>()
         for ((key, y) in topGrid) {
             val wx = (key shr 32).toInt()
             val wz = key.toInt()
+            val li = lobeGrid[key]
+            val isSat = li != null && lobes[li].isSatellite
+            val checkR = if (isSat) 2 else 2
             var diff = 0.0
             var valid = true
-            for (dx in -2..2) {
-                for (dz in -2..2) {
+            for (dx in -checkR..checkR) {
+                for (dz in -checkR..checkR) {
                     val ny = topGrid[packXZ(wx + dx, wz + dz)]
                     if (ny == null) {
                         valid = false
@@ -851,24 +964,43 @@ object SkyIslandGenerator {
                 if (!valid) break
             }
             if (valid && diff <= 18.0) {
-                candidates.add(BlockPos(wx, y, wz) to diff)
+                candidates.add(Triple(BlockPos(wx, y, wz), diff, isSat))
             }
         }
         if (candidates.isEmpty()) return emptyList()
 
-        // Prefer flatter spots while shuffling for genuine positional randomness across islands
         candidates.shuffle(rng)
         candidates.sortBy { (it.second / 4.0).roundToInt() }
 
         val chosen = ArrayList<RuinSite>(wantCount)
-        val minSpacing = max(11.0, radius * 0.55)
-        for ((pos, _) in candidates) {
+        val minSpacing = max(10.0, radius * 0.50)
+
+        // When placing 2 sites and a satellite island has a valid flat terrace, strongly consider putting 1 on a satellite!
+        val satCandidates = candidates.filter { it.third }
+        val mainCandidates = candidates.filter { !it.third }
+        val ordered = ArrayList<Triple<BlockPos, Double, Boolean>>(candidates.size)
+        if (wantCount >= 2 && satCandidates.isNotEmpty() && rng.nextDouble() < 0.65) {
+            ordered.addAll(mainCandidates.take(6))
+            ordered.addAll(satCandidates)
+            ordered.addAll(mainCandidates.drop(6))
+        } else if (satCandidates.isNotEmpty() && rng.nextDouble() < 0.25) {
+            ordered.addAll(satCandidates)
+            ordered.addAll(mainCandidates)
+        } else {
+            ordered.addAll(candidates)
+        }
+
+        for ((pos, _, isSat) in ordered) {
             if (chosen.any { hypot((it.anchorTop.x - pos.x).toDouble(), (it.anchorTop.z - pos.z).toDouble()) < minSpacing }) continue
-            val p = profileGrid[packXZ(pos.x, pos.z)] ?: fallbackProf
-            val maxFoot = if (chosen.isEmpty()) {
-                (radius * 1.15).roundToInt().coerceIn(7, 26)
+            val key = packXZ(pos.x, pos.z)
+            val p = profileGrid[key] ?: fallbackProf
+            val lobeR = lobeGrid[key]?.let { lobes[it].radius } ?: radius.toDouble()
+            val maxFoot = if (isSat) {
+                (lobeR * 1.10).roundToInt().coerceIn(5, 11)
+            } else if (chosen.isEmpty()) {
+                (lobeR * 1.10).roundToInt().coerceIn(7, 24)
             } else {
-                (radius * 0.75).roundToInt().coerceIn(6, 15)
+                (lobeR * 0.78).roundToInt().coerceIn(6, 15)
             }
             chosen.add(
                 RuinSite(
@@ -2092,6 +2224,8 @@ object SkyIslandGenerator {
     private fun carveNaturalWaterFeatures(
         center: BlockPos,
         rMax: Double,
+        lobes: List<IslandLobe>,
+        satellitesOnly: Boolean,
         minWorldY: Int,
         topGrid: Map<Long, Int>,
         structFootprint: Set<Long>,
@@ -2102,19 +2236,28 @@ object SkyIslandGenerator {
         stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
-        // Roll 0..2 natural ponds/pools depending on island size (no fixed 1-pond template!)
+        val eligibleLobes = lobes.filter { l ->
+            l.radius >= 6.5 && (!satellitesOnly || l.isSatellite)
+        }
+        if (eligibleLobes.isEmpty()) return
+
+        // Roll 0..3 natural ponds/pools across main island + satellite islands
         val pondRoll = rng.nextDouble()
-        val pondCount = when {
-            rMax < 15.0 -> if (pondRoll < 0.25) 0 else 1
+        val pondCount = if (satellitesOnly) {
+            if (rng.nextDouble() < 0.45) 1 else 0
+        } else when {
+            rMax < 14.0 -> if (pondRoll < 0.25) 0 else 1
             rMax < 28.0 -> when {
-                pondRoll < 0.16 -> 0
-                pondRoll < 0.76 -> 1
-                else -> 2
+                pondRoll < 0.14 -> 0
+                pondRoll < 0.66 -> 1
+                pondRoll < 0.90 -> 2
+                else -> 3
             }
             else -> when {
-                pondRoll < 0.12 -> 0
-                pondRoll < 0.56 -> 1
-                else -> 2
+                pondRoll < 0.10 -> 0
+                pondRoll < 0.45 -> 1
+                pondRoll < 0.80 -> 2
+                else -> 3
             }
         }
         if (pondCount == 0) return
@@ -2127,9 +2270,23 @@ object SkyIslandGenerator {
         val isLush = prof.archetype == BiomeArchetype.SWAMP || prof.archetype == BiomeArchetype.MANGROVE_SWAMP ||
             prof.archetype == BiomeArchetype.JUNGLE || prof.archetype == BiomeArchetype.LUSH_CAVE
 
+        val satLobes = eligibleLobes.filter { it.isSatellite }
+        val mainLobes = eligibleLobes.filter { !it.isSatellite }
+
         for (pIdx in 0 until pondCount) {
+            // Allow ponds on satellite mini-islands too (especially for 2nd/3rd pond or randomly on 1st)
+            val targetLobe = when {
+                satellitesOnly -> satLobes[rng.nextInt(satLobes.size)]
+                pIdx >= 1 && satLobes.isNotEmpty() && rng.nextDouble() < 0.60 -> satLobes[rng.nextInt(satLobes.size)]
+                mainLobes.isNotEmpty() -> mainLobes[rng.nextInt(mainLobes.size)]
+                else -> eligibleLobes[rng.nextInt(eligibleLobes.size)]
+            }
+            val lobeR = targetLobe.radius
+            val lobeCx = (center.x + targetLobe.dx).roundToInt()
+            val lobeCz = (center.z + targetLobe.dz).roundToInt()
+
             // Varied pond radius & multi-lobe organic shape
-            val baseR = (rMax * (0.14 + rng.nextDouble() * 0.14)).coerceIn(2.4, 7.2)
+            val baseR = (lobeR * (0.16 + rng.nextDouble() * 0.16)).coerceIn(2.0, 7.2)
             val lobeCount = rng.nextInt(2, 4) // 2 or 3 overlapping rotated ellipses = kidney / crescent / irregular lake!
             val lobeDx = DoubleArray(lobeCount)
             val lobeDz = DoubleArray(lobeCount)
@@ -2152,16 +2309,16 @@ object SkyIslandGenerator {
             val pondSeed = rng.nextLong()
             val steppedCascade = pIdx == 0 && baseR >= 4.0 && rng.nextDouble() < 0.35
 
-            var bestPx = center.x
-            var bestPz = center.z
+            var bestPx = lobeCx
+            var bestPz = lobeCz
             var bestMinRim = Int.MIN_VALUE
-            val maxOff = max(2, (rMax * 0.52).toInt())
+            val maxOff = max(1, (lobeR * 0.45).toInt())
             var found = false
 
             for (attempt in 0 until 28) {
-                val cx = center.x + rng.nextInt(-maxOff, maxOff + 1)
-                val cz = center.z + rng.nextInt(-maxOff, maxOff + 1)
-                if (hypot((cx - center.x).toDouble(), (cz - center.z).toDouble()) > rMax * 0.68) continue
+                val cx = lobeCx + rng.nextInt(-maxOff, maxOff + 1)
+                val cz = lobeCz + rng.nextInt(-maxOff, maxOff + 1)
+                if (hypot((cx - lobeCx).toDouble(), (cz - lobeCz).toDouble()) > lobeR * 0.62) continue
                 if (placedCenters.any { hypot((it.x - cx).toDouble(), (it.z - cz).toDouble()) < baseR * 2.4 + 4.0 }) continue
 
                 var allSolid = true
@@ -2514,6 +2671,7 @@ object SkyIslandGenerator {
         val occupiedTrees = ArrayList<Pair<Int, Int>>()
         val keys = topGrid.keys.toList().shuffled(rng)
 
+        // Pass 1: Place all procedural trees & spires FIRST so flora NEVER collides with or gets severed by trunks/leaves
         for (key in keys) {
             if (structFootprint.contains(key)) continue
             val wx = (key shr 32).toInt()
@@ -2523,7 +2681,7 @@ object SkyIslandGenerator {
             val prof = profileGrid[key] ?: continue
             val nearWater = hasNearbyWater(key, waterFootprint, 2)
 
-            val tooClose = occupiedTrees.any { (tx, tz) -> hypot((wx - tx).toDouble(), (wz - tz).toDouble()) < 5.0 }
+            val tooClose = occupiedTrees.any { (tx, tz) -> hypot((wx - tx).toDouble(), (wz - tz).toDouble()) < 4.6 }
             val treeChance = when (prof.archetype) {
                 BiomeArchetype.JUNGLE, BiomeArchetype.BAMBOO_JUNGLE, BiomeArchetype.FOREST, BiomeArchetype.FLOWER_FOREST,
                 BiomeArchetype.DARK_FOREST, BiomeArchetype.BIRCH, BiomeArchetype.CHERRY, BiomeArchetype.TAIGA,
@@ -2544,8 +2702,20 @@ object SkyIslandGenerator {
                 occupiedTrees.add(wx to wz)
                 treeTrunkSpots.add(key)
                 growProceduralTree(BlockPos(wx, wy + 1, wz), prof.archetype, stage2, rng)
-                continue
             }
+        }
+
+        // Pass 2: Place snow drifts & clustered flora ONLY into clean empty surface cells
+        for (key in keys) {
+            if (structFootprint.contains(key) || treeTrunkSpots.contains(key)) continue
+            val wx = (key shr 32).toInt()
+            val wz = key.toInt()
+            val wy = topGrid[key] ?: continue
+            val groundState = stage0[BlockPos(wx, wy, wz)] ?: continue
+            val prof = profileGrid[key] ?: continue
+            val p1 = BlockPos(wx, wy + 1, wz)
+            val p2 = BlockPos(wx, wy + 2, wz)
+            if (stage2.containsKey(p1) || stage0.containsKey(p1)) continue
 
             // Coherent FBM noise clustering for snow blankets & meadow flora (no salt-and-pepper checkerboard!)
             val clusterNoise = fbm2d(seed + 701L, wx * 0.16, wz * 0.16, 2)
@@ -2559,7 +2729,7 @@ object SkyIslandGenerator {
                         clusterNoise > 0.50 -> 2
                         else -> 1
                     }
-                    stage2[BlockPos(wx, wy + 1, wz)] = Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers)
+                    stage2[p1] = Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers)
                 }
                 continue
             }
@@ -2575,10 +2745,12 @@ object SkyIslandGenerator {
                     val state = floraList[rng.nextInt(floraList.size)]
                     if (isValidFloraSupport(groundState, state)) {
                         if (state.block is DoublePlantBlock) {
-                            stage2[BlockPos(wx, wy + 1, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
-                            stage2[BlockPos(wx, wy + 2, wz)] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
+                            if (!stage2.containsKey(p2) && !stage0.containsKey(p2)) {
+                                stage2[p1] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
+                                stage2[p2] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
+                            }
                         } else {
-                            stage2[BlockPos(wx, wy + 1, wz)] = state
+                            stage2[p1] = state
                         }
                     }
                 }
@@ -2863,18 +3035,19 @@ object SkyIslandGenerator {
         stage2: MutableMap<BlockPos, BlockState>,
         rng: Random
     ) {
-        val rockCount = rng.nextInt(4, 8)
+        val rockCount = rng.nextInt(1, 5)
         val placedCenters = ArrayList<BlockPos>(rockCount)
         val baseAngle = rng.nextDouble() * 2.0 * PI
 
-        for (i in 0 until rockCount) {
-            val ang = baseAngle + (2.0 * PI * i / rockCount) + (rng.nextDouble() - 0.5) * 0.65
-            val dist = rMax * (1.14 + rng.nextDouble() * 0.34)
+        for (i in 0 until rockCount * 2) {
+            if (placedCenters.size >= rockCount) break
+            val ang = baseAngle + (2.0 * PI * i / max(1, rockCount)) + (rng.nextDouble() - 0.5) * 0.65
+            val dist = rMax * (1.14 + rng.nextDouble() * 0.45)
             val rxCenter = (center.x + cos(ang) * dist).roundToInt()
             val rzCenter = (center.z + sin(ang) * dist).roundToInt()
             val ryCenter = safeClamp(center.y + rng.nextInt(-max(4, (dMax * 0.42).toInt()), 4), minWorldY + 3, maxWorldY - 4)
 
-            if (topGrid.containsKey(packXZ(rxCenter, rzCenter))) continue
+            if (hasNearbyWater(packXZ(rxCenter, rzCenter), topGrid.keys, 4)) continue
             if (placedCenters.any { hypot((it.x - rxCenter).toDouble(), (it.z - rzCenter).toDouble()) < 7.5 }) continue
             placedCenters.add(BlockPos(rxCenter, ryCenter, rzCenter))
 

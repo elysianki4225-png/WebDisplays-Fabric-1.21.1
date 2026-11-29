@@ -17,6 +17,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
+import net.minecraft.tags.BlockTags
 import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.MobSpawnType
@@ -25,9 +26,15 @@ import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.biome.BiomeResolver
 import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.BushBlock
+import net.minecraft.world.level.block.DoublePlantBlock
+import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.Rotation
+import net.minecraft.world.level.block.SnowLayerBlock
+import net.minecraft.world.level.block.TallGrassBlock
 import net.minecraft.world.level.block.entity.JigsawBlockEntity
 import net.minecraft.world.level.block.state.BlockState
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.chunk.ChunkAccess
 import net.minecraft.world.level.chunk.status.ChunkStatus
 import net.minecraft.world.level.levelgen.GenerationStep
@@ -420,7 +427,8 @@ object ServerSkyIslandManager {
                     discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 }
             } else {
-                // Finished all stages: sweep any transient dropped items, re-sync biomes, spawn wildlife, and finalize!
+                // Finished all stages: sanitize any half-plants/floating flora/stray ruin foliage, sweep transient items, re-sync biomes, spawn wildlife, and finalize!
+                sanitizeIslandSurface(job)
                 discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 settlingSweeps.add(SettlingSweep(job.level, job.islandBox, job.preExistingItemIds, 8))
 
@@ -527,8 +535,8 @@ object ServerSkyIslandManager {
         while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
             if (job.ruinBounds.any { rb ->
-                    anchor.x in (rb.minX - 2)..(rb.maxX + 2) &&
-                        anchor.z in (rb.minZ - 2)..(rb.maxZ + 2)
+                    anchor.x in (rb.minX - 4)..(rb.maxX + 4) &&
+                        anchor.z in (rb.minZ - 4)..(rb.maxZ + 4)
                 }
             ) {
                 continue
@@ -540,12 +548,33 @@ object ServerSkyIslandManager {
             // Try up to 3 random features from the biome's vegetation palette on this anchor
             for (tryIdx in 0 until 3) {
                 val feat = list[job.mcRand.nextInt(list.size)]
-                if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 2, ryUp = 16, isOreFeature = false)) {
+                if (placeFeatureGuarded(job, feat, anchor, rx = 12, ryDown = 3, ryUp = 18, isOreFeature = false)) {
                     job.featuresPlacedCount++
                     break
                 }
             }
         }
+    }
+
+    private fun isNearIslandColumn(plan: SkyIslandGenerator.IslandPlan, x: Int, z: Int, range: Int): Boolean {
+        for (ox in -range..range) {
+            for (oz in -range..range) {
+                if (plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(x + ox, z + oz))) return true
+            }
+        }
+        return false
+    }
+
+    private fun isValidFloraGround(state: BlockState): Boolean {
+        if (state.isAir) return false
+        val b = state.block
+        if (b == Blocks.WATER || b == Blocks.LAVA || b == Blocks.ICE || b == Blocks.PACKED_ICE || b == Blocks.BLUE_ICE) return false
+        return state.`is`(BlockTags.DIRT) || state.`is`(BlockTags.SAND) ||
+            b == Blocks.GRASS_BLOCK || b == Blocks.MYCELIUM || b == Blocks.PODZOL ||
+            b == Blocks.MOSS_BLOCK || b == Blocks.MUD || b == Blocks.COARSE_DIRT ||
+            b == Blocks.CRIMSON_NYLIUM || b == Blocks.WARPED_NYLIUM ||
+            b == Blocks.SOUL_SAND || b == Blocks.SOUL_SOIL || b == Blocks.NETHERRACK ||
+            b == Blocks.END_STONE
     }
 
     private fun placeFeatureGuarded(
@@ -564,7 +593,7 @@ object ServerSkyIslandManager {
         if (minY > maxY) return false
 
         // Snapshot pre-feature blocks inside bounded box so we can guard against leaks AND support full Undo!
-        val before = HashMap<BlockPos, BlockState>(256)
+        val before = HashMap<BlockPos, BlockState>(1024)
         for (x in (anchor.x - rx)..(anchor.x + rx)) {
             for (z in (anchor.z - rx)..(anchor.z + rx)) {
                 val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(x, z)]
@@ -585,30 +614,122 @@ object ServerSkyIslandManager {
 
         if (!placed) return false
 
-        // Record valid changes into Undo stack & revert anything that leaked outside island footprint, below underside, into ponds, into ruins, or onto outer ore shell
+        // Record valid changes into Undo stack & revert anything that leaked outside island/satellite footprint, into ponds, into ruins/masonry, or onto outer ore shell
         for ((pos, oldState) in before) {
             val newState = level.getBlockState(pos)
             if (newState == oldState) continue
             val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(pos.x, pos.z)]
-            val distFromCenter = hypot((pos.x - job.plan.origin.x).toDouble(), (pos.z - job.plan.origin.z).toDouble())
-            val belowState = before[pos.below()]
-            val inPond = !oldState.fluidState.isEmpty || (belowState != null && !belowState.fluidState.isEmpty)
+            val nearIsland = env != null || isNearIslandColumn(job.plan, pos.x, pos.z, 3)
+            val belowState = level.getBlockState(pos.below())
+            val inPond = !oldState.fluidState.isEmpty || !belowState.fluidState.isEmpty
             val inRuin = job.ruinBounds.any { rb ->
-                pos.x in (rb.minX - 1)..(rb.maxX + 1) &&
-                    pos.z in (rb.minZ - 1)..(rb.maxZ + 1)
+                pos.x in (rb.minX - 3)..(rb.maxX + 3) &&
+                    pos.z in (rb.minZ - 3)..(rb.maxZ + 3)
             }
+            val badDoublePlantBase = newState.block is DoublePlantBlock &&
+                newState.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.LOWER &&
+                !isValidFloraGround(belowState)
+            val badSinglePlantBase = (newState.block is BushBlock || newState.block is TallGrassBlock) &&
+                newState.block !is DoublePlantBlock && !isValidFloraGround(belowState)
+
             val oreOnOuterShell = isOreFeature && (env == null || pos.y < env.minY + 3 || pos.y > env.maxY - 4)
-            val outOfBounds = (env == null && distFromCenter > job.plan.radius + 4.0) ||
+            val outOfBounds = !nearIsland ||
                 (env != null && pos.y < env.minY) ||
-                (env == null && pos.y < job.plan.origin.y - 2) ||
-                inPond || inRuin || oreOnOuterShell
+                (env == null && pos.y < job.plan.minY) ||
+                inPond || inRuin || oreOnOuterShell || badDoublePlantBase || badSinglePlantBase
             if (outOfBounds) {
                 level.setBlock(pos, oldState, 2)
+                if (newState.block is DoublePlantBlock) {
+                    val partner = if (newState.getValue(DoublePlantBlock.HALF) == DoubleBlockHalf.LOWER) pos.above() else pos.below()
+                    before[partner]?.let { level.setBlock(partner, it, 2) }
+                }
             } else {
                 job.blockBackups.putIfAbsent(pos, oldState)
             }
         }
         return true
+    }
+
+    /**
+     * Post-pass integrity sanitizer: removes any severed double-plant halves (like floating Lilac tops),
+     * stray grass/flowers growing on ruin walls or stone/tuff/mud_bricks, and unsupported snow layers.
+     */
+    private fun sanitizeIslandSurface(job: ActiveIslandJob) {
+        val level = job.level
+        val visited = HashSet<Long>(job.plan.columnEnvelopes.size + 64)
+        visited.addAll(job.plan.columnEnvelopes.keys)
+        for (rb in job.ruinBounds) {
+            for (x in (rb.minX - 4)..(rb.maxX + 4)) {
+                for (z in (rb.minZ - 4)..(rb.maxZ + 4)) {
+                    visited.add(SkyIslandGenerator.packXZ(x, z))
+                }
+            }
+        }
+
+        val mut = BlockPos.MutableBlockPos()
+        for (key in visited) {
+            val wx = (key shr 32).toInt()
+            val wz = key.toInt()
+            val env = job.plan.columnEnvelopes[key]
+            val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, wx, wz)
+            val loY = max(effMinY, env?.minY ?: job.plan.minY)
+            val hiY = min(effMaxY - 2, (env?.maxY ?: job.plan.maxY) + 26)
+            if (loY > hiY) continue
+
+            val inRuinZone = job.ruinBounds.any { rb ->
+                wx in (rb.minX - 1)..(rb.maxX + 1) && wz in (rb.minZ - 1)..(rb.maxZ + 1)
+            }
+
+            for (y in loY..hiY) {
+                mut.set(wx, y, wz)
+                val st = level.getBlockState(mut)
+                if (st.isAir) continue
+                val b = st.block
+
+                if (b is DoublePlantBlock) {
+                    val half = st.getValue(DoublePlantBlock.HALF)
+                    if (half == DoubleBlockHalf.UPPER) {
+                        val below = level.getBlockState(mut.below())
+                        if (below.block != b || below.getValue(DoublePlantBlock.HALF) != DoubleBlockHalf.LOWER || inRuinZone) {
+                            val p = mut.immutable()
+                            job.blockBackups.putIfAbsent(p, st)
+                            level.setBlock(p, Blocks.AIR.defaultBlockState(), 2)
+                        }
+                    } else {
+                        val above = level.getBlockState(mut.above())
+                        val below = level.getBlockState(mut.below())
+                        if (above.block != b || above.getValue(DoublePlantBlock.HALF) != DoubleBlockHalf.UPPER ||
+                            inRuinZone || !isValidFloraGround(below)
+                        ) {
+                            val p = mut.immutable()
+                            job.blockBackups.putIfAbsent(p, st)
+                            level.setBlock(p, Blocks.AIR.defaultBlockState(), 2)
+                            if (above.block == b) {
+                                val pa = p.above()
+                                job.blockBackups.putIfAbsent(pa, above)
+                                level.setBlock(pa, Blocks.AIR.defaultBlockState(), 2)
+                            }
+                        }
+                    }
+                } else if (b is BushBlock || b is TallGrassBlock) {
+                    val below = level.getBlockState(mut.below())
+                    if (inRuinZone || !isValidFloraGround(below)) {
+                        val p = mut.immutable()
+                        job.blockBackups.putIfAbsent(p, st)
+                        level.setBlock(p, Blocks.AIR.defaultBlockState(), 2)
+                    }
+                } else if (b is SnowLayerBlock) {
+                    val below = level.getBlockState(mut.below())
+                    if (inRuinZone || below.isAir || !below.fluidState.isEmpty || below.block is LeavesBlock ||
+                        below.`is`(Blocks.ICE) || below.`is`(Blocks.PACKED_ICE) || below.`is`(Blocks.BLUE_ICE)
+                    ) {
+                        val p = mut.immutable()
+                        job.blockBackups.putIfAbsent(p, st)
+                        level.setBlock(p, Blocks.AIR.defaultBlockState(), 2)
+                    }
+                }
+            }
+        }
     }
 
     private fun placeVanillaRuins(job: ActiveIslandJob): String? {
@@ -635,7 +756,9 @@ object ServerSkyIslandManager {
                     wantedTags.any { tok -> p.contains(tok) } &&
                         !p.contains("bridge") && !p.contains("street") && !p.contains("road") &&
                         !p.contains("terminator") && !p.contains("zombie") &&
-                        !p.contains("connector") && !p.contains("meeting_point") && !p.contains("decor")
+                        !p.contains("connector") && !p.contains("meeting_point") && !p.contains("decor") &&
+                        !p.contains("hall") && !p.contains("one_room") && !p.contains("single_room") &&
+                        !p.contains("cave_")
                 }
                 .limit(240)
                 .toList()
@@ -692,10 +815,10 @@ object ServerSkyIslandManager {
 
         val pathStr = chosenId.path
         val isTrailRuin = pathStr.contains("trail_ruins")
-        val isBuriedArchetype = isTrailRuin || pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
+        val isBuriedArchetype = pathStr.contains("ancient_city") || pathStr.contains("ruined_portal")
         val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, startX, startZ)
         val startY = when {
-            isTrailRuin -> max(effMinY + 2, medianGroundY - 2)
+            isTrailRuin -> max(effMinY + 2, medianGroundY)
             isBuriedArchetype -> medianGroundY
             else -> medianGroundY + 1
         }
@@ -707,7 +830,7 @@ object ServerSkyIslandManager {
             Rotation.COUNTERCLOCKWISE_90 -> BlockPos(startX, startY, startZ + size.z - 1)
         }
 
-        // Organic tapered foundation & slope-blended apron around the ruin (no harsh square brick shelf!)
+        // Organic tapered foundation & slope-blended apron around the ruin (NO moat/trench dug around outer walls!)
         val apronMargin = 3
         for (dx in -apronMargin until size.x + apronMargin) {
             for (dz in -apronMargin until size.z + apronMargin) {
@@ -730,8 +853,9 @@ object ServerSkyIslandManager {
                 val foundationTargetY = startY - 1
                 val localNaturalY = env.maxY
                 val blendT = (edgeDist / 3.2).coerceIn(0.0, 1.0)
+                val blendedOuterY = max(localNaturalY, (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt())
                 val targetTopY = SkyIslandGenerator.safeClamp(
-                    if (edgeDist <= 0.01) foundationTargetY else (foundationTargetY * (1.0 - blendT) + localNaturalY * blendT).roundToInt(),
+                    if (edgeDist <= 0.01) foundationTargetY else blendedOuterY,
                     env.minY + 1,
                     effMaxY - size.y - 2
                 )
@@ -754,18 +878,25 @@ object ServerSkyIslandManager {
                     }
                 }
 
-                // Clear protruding terrain cleanly inside the footprint and softly taper the outer rim
-                val clearCeiling = if (edgeDist <= 0.01) {
-                    startY + size.y + 1
-                } else {
-                    targetTopY + max(2, (size.y * (1.0 - blendT)).roundToInt())
-                }
-                for (cy in (targetTopY + 1)..min(effMaxY - 2, clearCeiling)) {
-                    val ap = BlockPos(wx, cy, wz)
-                    val cur = level.getBlockState(ap)
-                    if (!cur.isAir) {
-                        job.blockBackups.putIfAbsent(ap, cur)
-                        level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
+                // Clear protruding terrain ONLY inside the structure footprint and directly blocking entrance hills
+                if (edgeDist <= 0.01) {
+                    val clearCeiling = startY + size.y + 1
+                    for (cy in (targetTopY + 1)..min(effMaxY - 2, clearCeiling)) {
+                        val ap = BlockPos(wx, cy, wz)
+                        val cur = level.getBlockState(ap)
+                        if (!cur.isAir) {
+                            job.blockBackups.putIfAbsent(ap, cur)
+                            level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
+                        }
+                    }
+                } else if (edgeDist <= 1.5 && localNaturalY > startY + 1) {
+                    for (cy in (targetTopY + 2)..min(effMaxY - 2, localNaturalY + 2)) {
+                        val ap = BlockPos(wx, cy, wz)
+                        val cur = level.getBlockState(ap)
+                        if (!cur.isAir) {
+                            job.blockBackups.putIfAbsent(ap, cur)
+                            level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
+                        }
                     }
                 }
             }
@@ -877,30 +1008,30 @@ object ServerSkyIslandManager {
                 biomePath.contains("badlands") -> listOf("mineshaft", "pillager_outpost/")
                 else -> listOf("pillager_outpost/watchtower", "pillager_outpost/feature_")
             }
-            SkyVanillaRuinMode.TRAIL_RUINS -> listOf("trail_ruins/")
+            SkyVanillaRuinMode.TRAIL_RUINS -> listOf("trail_ruins/tower/")
             SkyVanillaRuinMode.AUTO_MATCH -> when {
                 biomePath.contains("desert") -> listOf("village/desert/houses/", "desert_pyramid", "ruined_portal/")
-                biomePath.contains("badlands") -> listOf("ruined_portal/", "trail_ruins/")
+                biomePath.contains("badlands") -> listOf("ruined_portal/", "pillager_outpost/feature_")
                 biomePath.contains("snow") || biomePath.contains("frozen") || biomePath.contains("ice") || biomePath.contains("peaks") ->
                     listOf("igloo/top", "village/snowy/houses/", "pillager_outpost/feature_")
                 biomePath.contains("stony") || biomePath.contains("windswept") ->
-                    listOf("pillager_outpost/feature_", "trail_ruins/", "ruined_portal/")
-                biomePath.contains("jungle") || biomePath.contains("bamboo") -> listOf("jungle_pyramid", "trail_ruins/", "ruined_portal/")
-                biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "trail_ruins/")
-                biomePath.contains("taiga") || biomePath.contains("grove") -> listOf("village/taiga/houses/", "trail_ruins/")
+                    listOf("pillager_outpost/feature_", "trail_ruins/tower/", "ruined_portal/")
+                biomePath.contains("jungle") || biomePath.contains("bamboo") -> listOf("jungle_pyramid", "trail_ruins/tower/", "ruined_portal/")
+                biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "ruined_portal/")
+                biomePath.contains("taiga") || biomePath.contains("grove") -> listOf("village/taiga/houses/", "pillager_outpost/feature_")
                 biomePath.contains("savanna") -> listOf("village/savanna/houses/", "ruined_portal/")
                 biomePath.contains("ocean") || biomePath.contains("beach") -> listOf("ocean_ruin/", "shipwreck/", "ruined_portal/")
-                biomePath.contains("lush") || biomePath.contains("dripstone") -> listOf("trail_ruins/", "ancient_city/structures/", "ruined_portal/")
-                biomePath.contains("mushroom") -> listOf("trail_ruins/", "ruined_portal/")
+                biomePath.contains("lush") || biomePath.contains("dripstone") -> listOf("trail_ruins/tower/", "ancient_city/structures/", "ruined_portal/")
+                biomePath.contains("mushroom") -> listOf("trail_ruins/tower/", "ruined_portal/")
                 biomePath.contains("soul_sand") -> listOf("nether_fossils/", "bastion/", "ruined_portal/")
                 biomePath.contains("crimson") || biomePath.contains("warped") || biomePath.contains("nether") || biomePath.contains("basalt") ->
                     listOf("bastion/", "nether_fossils/", "ruined_portal/")
                 biomePath.contains("end") && !biomePath.contains("meadow") -> listOf("end_city/ship", "end_city/tower", "end_city/bridge_end")
                 biomePath.contains("deep_dark") -> listOf("ancient_city/structures/", "ruined_portal/")
-                biomePath.contains("dark_forest") -> listOf("pillager_outpost/feature_", "trail_ruins/", "ruined_portal/")
+                biomePath.contains("dark_forest") -> listOf("pillager_outpost/feature_", "ruined_portal/")
                 biomePath.contains("cherry") || biomePath.contains("flower") || biomePath.contains("meadow") ->
-                    listOf("trail_ruins/", "village/plains/houses/", "ruined_portal/")
-                else -> listOf("village/plains/houses/", "trail_ruins/", "ruined_portal/")
+                    listOf("village/plains/houses/", "pillager_outpost/feature_", "ruined_portal/")
+                else -> listOf("village/plains/houses/", "pillager_outpost/feature_", "ruined_portal/")
             }
         }
     }
