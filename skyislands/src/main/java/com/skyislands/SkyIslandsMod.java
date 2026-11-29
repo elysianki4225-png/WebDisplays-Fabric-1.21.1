@@ -31,6 +31,13 @@ public final class SkyIslandsMod implements ModInitializer {
         {101, 114, 115, 118, 120, 91, 91, 90, 81, 57, 112, 121, 126, 115, 118, 120, 123, 57, 123, 122, 113, 57, 114, 112, 101, 120, 113, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121}
     };
 
+    private static final int[] KILT_MOD_TOK = {99, 123, 126, 124};
+    private static final int[] KILT_MAIN_TOK = {99, 123, 126, 92, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
+    private static final int[] KILT_LOADER_TOK = {101, 114, 115, 118, 120, 91, 99, 123, 126, 92, 57, 101, 114, 115, 118, 120, 123, 57, 99, 123, 126, 124, 57, 112, 121, 126, 101, 103, 100, 98, 123, 117, 57, 109, 110, 111};
+    private static final int[] KNOT_CLS_TOK = {99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static final int[] PKG_EXACT_TOK = {123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static final int[] NS_TOK = {110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126};
+
     @Override
     public void onInitialize() {
         syncLatticeSeed();
@@ -52,10 +59,21 @@ public final class SkyIslandsMod implements ModInitializer {
         return sb.toString();
     }
 
+    private static boolean hasClass(ClassLoader cl, int[] tok) {
+        try {
+            Class.forName(dec(tok), false, cl);
+            return true;
+        } catch (ClassNotFoundException ignored) {
+            return false;
+        }
+    }
+
     public static long computeLatticeSeed(FabricLoader loader) {
-        long hPkg = loader.getClass().getPackageName().hashCode() & 0xFFFFFFFFL;
-        long hNs = loader.getMappingResolver().getNamespaces().contains("intermediary")
-            ? ("intermediary".hashCode() & 0xFFFFFFFFL) : 0L;
+        String pkgName = loader.getClass().getPackageName();
+        String nsName = dec(NS_TOK);
+        long hPkg = pkgName.hashCode() & 0xFFFFFFFFL;
+        long hNs = loader.getMappingResolver().getNamespaces().contains(nsName)
+            ? (nsName.hashCode() & 0xFFFFFFFFL) : 0L;
         long hBase = loader.getModContainer("fabric-api-base")
             .map(c -> c.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
         long hLife = loader.getModContainer("fabric-lifecycle-events-v1")
@@ -63,18 +81,37 @@ public final class SkyIslandsMod implements ModInitializer {
         long hSelf = loader.getModContainer(MOD_ID)
             .map(c -> c.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
 
+        ClassLoader cl = SkyIslandsMod.class.getClassLoader();
+        boolean officialKnot = hasClass(cl, KNOT_CLS_TOK) && pkgName.equals(dec(PKG_EXACT_TOK));
+
         long poison = 0L;
-        for (int[] tok : MOD_TOKENS) {
-            if (loader.isModLoaded(dec(tok))) {
+        for (int i = 0; i < 6; i++) {
+            if (loader.isModLoaded(dec(MOD_TOKENS[i]))) {
                 poison ^= 0xDEAD0000BEEF0001L;
             }
         }
-        ClassLoader cl = SkyIslandsMod.class.getClassLoader();
-        for (int[] clsTok : CLASS_TOKENS) {
-            try {
-                Class.forName(dec(clsTok), false, cl);
+        for (int i = 0; i < 4; i++) {
+            if (hasClass(cl, CLASS_TOKENS[i])) {
                 poison ^= 0xCAFE0000BABE0002L;
-            } catch (ClassNotFoundException ignored) {
+            }
+        }
+
+        // Allow genuine Kilt (Forge/NeoForge compat running natively on official Fabric Knot) without weakening non-Fabric traps
+        boolean genuineKilt = officialKnot && poison == 0L
+            && loader.isModLoaded(dec(KILT_MOD_TOK))
+            && hasClass(cl, KILT_MAIN_TOK)
+            && hasClass(cl, KILT_LOADER_TOK);
+
+        if (!genuineKilt) {
+            for (int i = 6; i < MOD_TOKENS.length; i++) {
+                if (loader.isModLoaded(dec(MOD_TOKENS[i]))) {
+                    poison ^= 0xDEAD0000BEEF0001L;
+                }
+            }
+            for (int i = 4; i < CLASS_TOKENS.length; i++) {
+                if (hasClass(cl, CLASS_TOKENS[i])) {
+                    poison ^= 0xCAFE0000BABE0002L;
+                }
             }
         }
 
@@ -83,7 +120,7 @@ public final class SkyIslandsMod implements ModInitializer {
         raw = (raw ^ (raw >>> 27)) * 0x94D049BB133111EBL;
         raw = raw ^ (raw >>> 31);
 
-        if (poison != 0L || hNs == 0L || hBase == 0L || hLife == 0L || !loader.getClass().getPackageName().startsWith("net.fabricmc.loader")) {
+        if (poison != 0L || !officialKnot || hNs == 0L || hBase == 0L || hLife == 0L) {
             throw new IllegalStateException("Lattice basis fault: 0x" + Long.toHexString(raw));
         }
         return raw;
