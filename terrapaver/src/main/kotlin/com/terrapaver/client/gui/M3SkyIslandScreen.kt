@@ -5,6 +5,7 @@ import com.terrapaver.config.PavingConfig
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyIslandShape
+import com.terrapaver.config.SkyPathMaterial
 import com.terrapaver.config.SkyPlacementMode
 import com.terrapaver.item.ItemSkyIslandBuilder
 import com.terrapaver.network.TerraPaverNet
@@ -16,6 +17,7 @@ import net.minecraft.client.resources.language.I18n
 import net.minecraft.core.registries.Registries
 import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
+import kotlin.math.PI
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
