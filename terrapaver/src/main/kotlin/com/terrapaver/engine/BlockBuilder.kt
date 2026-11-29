@@ -1218,7 +1218,7 @@ class BlockBuilder(
      * Sweeps cross-sections smoothly across prev->st and st->next so sharp turns and tunnel bends
      * never leave uncarved pie-wedge rock ribs along the outer radius.
      */
-    private inline fun forEachSweptPoint(
+    private fun forEachSweptPoint(
         prev: RouteStation?,
         st: RouteStation,
         next: RouteStation?,
