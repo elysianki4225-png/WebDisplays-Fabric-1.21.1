@@ -3,6 +3,7 @@ package com.terrapaver.engine
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyIslandShape
+import com.terrapaver.config.SkyPathMaterial
 import com.terrapaver.config.SkyStructureType
 import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
@@ -19,14 +20,20 @@ import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.DoublePlantBlock
 import net.minecraft.world.level.block.FallingBlock
+import net.minecraft.world.level.block.LanternBlock
 import net.minecraft.world.level.block.LeavesBlock
 import net.minecraft.world.level.block.PointedDripstoneBlock
+import net.minecraft.world.level.block.SlabBlock
 import net.minecraft.world.level.block.SnowLayerBlock
+import net.minecraft.world.level.block.StairBlock
 import net.minecraft.world.level.block.VineBlock
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf
 import net.minecraft.world.level.block.state.properties.DripstoneThickness
+import net.minecraft.world.level.block.state.properties.Half
+import net.minecraft.world.level.block.state.properties.SlabType
 import net.minecraft.world.level.chunk.status.ChunkStatus
+import net.minecraft.world.level.levelgen.Heightmap
 import net.minecraft.world.level.levelgen.LegacyRandomSource
 import net.minecraft.world.level.levelgen.synth.NormalNoise
 import java.util.concurrent.CompletableFuture
@@ -241,9 +248,29 @@ object SkyIslandGenerator {
 
         val (minBuildY, maxBuildY) = detectEffectiveHeightBounds(level, center.x, center.z)
 
+        // Probe real ground heightmap around island perimeter on main thread so Sky-to-Ground path lands cleanly on dry terrain
+        val groundProbe = HashMap<Long, Int>()
+        if (cfg.generateSkyPath) {
+            val baseR = cfg.radius.toDouble()
+            for (angIdx in 0 until 24) {
+                val ang = angIdx * (2.0 * PI / 24.0)
+                for (distMul in listOf(0.95, 1.35, 1.85, 2.35)) {
+                    val dist = baseR * distMul + 6.0
+                    val gx = (center.x + cos(ang) * dist).roundToInt()
+                    val gz = (center.z + sin(ang) * dist).roundToInt()
+                    val gy = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, gx, gz)
+                    val topBlock = level.getBlockState(BlockPos(gx, gy - 1, gz))
+                    val validSolid = gy > minBuildY + 1 && !topBlock.isAir && topBlock.fluidState.isEmpty
+                    if (validSolid) {
+                        groundProbe[packXZ(gx, gz)] = gy - 1
+                    }
+                }
+            }
+        }
+
         return CompletableFuture.supplyAsync({
             try {
-                val plan = computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY)
+                val plan = computePlanPure(center, seed, cfg, primaryHolder, secondaryHolder, minBuildY, maxBuildY, groundProbe)
                 if (plan == null) {
                     PlanResult(null, "Empty terrain plan (bounds=$minBuildY..$maxBuildY, centerY=${center.y})")
                 } else {
@@ -263,7 +290,8 @@ object SkyIslandGenerator {
         primaryHolder: Holder<Biome>,
         secondaryHolder: Holder<Biome>,
         minBuildY: Int,
-        maxBuildY: Int
+        maxBuildY: Int,
+        groundProbe: Map<Long, Int>
     ): IslandPlan? {
         val rng = Random(seed)
         val prof1 = buildProfile(primaryHolder)
@@ -718,6 +746,28 @@ object SkyIslandGenerator {
         if (cfg.generateHangingDetails && prof1.allowHanging) {
             safeDecor("hanging") {
                 buildHangingDetails(center, minWorldY, botGrid, profileGrid, stage0, stage1, stage2, rng)
+            }
+        }
+
+        // Build Dreamcore weathered Stone/Wood Sky-to-Ground Access Road with aged railings & floating arches
+        if (cfg.generateSkyPath && !prof1.isOceanBasin) {
+            safeDecor("sky_path") {
+                buildDreamcoreSkyPath(
+                    center = center,
+                    rMax = rMax,
+                    minWorldY = minWorldY,
+                    maxWorldY = maxWorldY,
+                    topGrid = topGrid,
+                    waterFootprint = waterFootprint,
+                    structFootprint = structFootprint,
+                    groundProbe = groundProbe,
+                    material = cfg.skyPathMaterial,
+                    prof = prof1,
+                    stage0 = stage0,
+                    stage1 = stage1,
+                    stage2 = stage2,
+                    rng = rng
+                )
             }
         }
 
@@ -2188,6 +2238,587 @@ object SkyIslandGenerator {
         return best
     }
 
+    private data class PathPalette(
+        val deckMain: BlockState,
+        val deckAged: BlockState,
+        val deckAccent: BlockState,
+        val slabMain: BlockState,
+        val slabAged: BlockState,
+        val stairMain: BlockState,
+        val stairAged: BlockState,
+        val railMain: BlockState,
+        val railAlt: BlockState,
+        val pillarBase: BlockState,
+        val pillarShaft: BlockState,
+        val beam: BlockState,
+        val lantern: BlockState,
+        val hangingLantern: BlockState,
+        val leafAccent: BlockState,
+        val useMossCarpets: Boolean
+    )
+
+    private fun buildPathPalette(material: SkyPathMaterial, prof: BiomeProfile): PathPalette {
+        val isDarkOrNether = prof.archetype == BiomeArchetype.DEEP_DARK ||
+            prof.archetype == BiomeArchetype.NETHER_WASTES ||
+            prof.archetype == BiomeArchetype.NETHER_CRIMSON ||
+            prof.archetype == BiomeArchetype.NETHER_WARPED ||
+            prof.archetype == BiomeArchetype.NETHER_SOUL_VALLEY ||
+            prof.archetype == BiomeArchetype.NETHER_BASALT
+        val isSnowy = prof.snowCover || prof.archetype == BiomeArchetype.FROZEN_OCEAN ||
+            prof.archetype == BiomeArchetype.SNOWY_PEAK || prof.archetype == BiomeArchetype.ICE_SPIKES
+        val lantern = if (isDarkOrNether || isSnowy) Blocks.SOUL_LANTERN.defaultBlockState() else Blocks.LANTERN.defaultBlockState()
+        val hangingLantern = lantern.setValue(LanternBlock.HANGING, true)
+        val leafAccent = when (prof.archetype) {
+            BiomeArchetype.CHERRY -> Blocks.CHERRY_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
+            BiomeArchetype.NETHER_CRIMSON -> Blocks.NETHER_WART_BLOCK.defaultBlockState()
+            BiomeArchetype.NETHER_WARPED -> Blocks.WARPED_WART_BLOCK.defaultBlockState()
+            BiomeArchetype.MUSHROOM -> Blocks.MOSS_BLOCK.defaultBlockState()
+            else -> Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true)
+        }
+
+        if (material == SkyPathMaterial.STONE) {
+            return when {
+                prof.archetype == BiomeArchetype.DEEP_DARK || prof.archetype == BiomeArchetype.NETHER_SOUL_VALLEY ||
+                    prof.archetype == BiomeArchetype.NETHER_BASALT -> PathPalette(
+                    deckMain = Blocks.DEEPSLATE_BRICKS.defaultBlockState(),
+                    deckAged = Blocks.CRACKED_DEEPSLATE_BRICKS.defaultBlockState(),
+                    deckAccent = Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState(),
+                    slabMain = Blocks.DEEPSLATE_BRICK_SLAB.defaultBlockState(),
+                    slabAged = Blocks.POLISHED_BLACKSTONE_BRICK_SLAB.defaultBlockState(),
+                    stairMain = Blocks.DEEPSLATE_BRICK_STAIRS.defaultBlockState(),
+                    stairAged = Blocks.POLISHED_BLACKSTONE_BRICK_STAIRS.defaultBlockState(),
+                    railMain = Blocks.DEEPSLATE_BRICK_WALL.defaultBlockState(),
+                    railAlt = Blocks.POLISHED_BLACKSTONE_BRICK_WALL.defaultBlockState(),
+                    pillarBase = Blocks.CHISELED_POLISHED_BLACKSTONE.defaultBlockState(),
+                    pillarShaft = Blocks.POLISHED_BLACKSTONE_BRICK_WALL.defaultBlockState(),
+                    beam = Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState(),
+                    lantern = lantern,
+                    hangingLantern = hangingLantern,
+                    leafAccent = leafAccent,
+                    useMossCarpets = false
+                )
+                else -> PathPalette(
+                    deckMain = Blocks.STONE_BRICKS.defaultBlockState(),
+                    deckAged = Blocks.MOSSY_STONE_BRICKS.defaultBlockState(),
+                    deckAccent = Blocks.CRACKED_STONE_BRICKS.defaultBlockState(),
+                    slabMain = Blocks.STONE_BRICK_SLAB.defaultBlockState(),
+                    slabAged = Blocks.MOSSY_STONE_BRICK_SLAB.defaultBlockState(),
+                    stairMain = Blocks.STONE_BRICK_STAIRS.defaultBlockState(),
+                    stairAged = Blocks.MOSSY_STONE_BRICK_STAIRS.defaultBlockState(),
+                    railMain = Blocks.MOSSY_STONE_BRICK_WALL.defaultBlockState(),
+                    railAlt = Blocks.STONE_BRICK_WALL.defaultBlockState(),
+                    pillarBase = Blocks.CHISELED_STONE_BRICKS.defaultBlockState(),
+                    pillarShaft = Blocks.MOSSY_STONE_BRICK_WALL.defaultBlockState(),
+                    beam = Blocks.MOSSY_COBBLESTONE.defaultBlockState(),
+                    lantern = lantern,
+                    hangingLantern = hangingLantern,
+                    leafAccent = leafAccent,
+                    useMossCarpets = !isSnowy && !isDarkOrNether
+                )
+            }
+        }
+
+        // Weathered Wood palette harmonized with island biome
+        return when (prof.archetype) {
+            BiomeArchetype.CHERRY -> PathPalette(
+                deckMain = Blocks.CHERRY_PLANKS.defaultBlockState(),
+                deckAged = Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                deckAccent = Blocks.STRIPPED_CHERRY_LOG.defaultBlockState(),
+                slabMain = Blocks.CHERRY_SLAB.defaultBlockState(),
+                slabAged = Blocks.SPRUCE_SLAB.defaultBlockState(),
+                stairMain = Blocks.CHERRY_STAIRS.defaultBlockState(),
+                stairAged = Blocks.SPRUCE_STAIRS.defaultBlockState(),
+                railMain = Blocks.CHERRY_FENCE.defaultBlockState(),
+                railAlt = Blocks.SPRUCE_FENCE.defaultBlockState(),
+                pillarBase = Blocks.CHERRY_LOG.defaultBlockState(),
+                pillarShaft = Blocks.CHERRY_FENCE.defaultBlockState(),
+                beam = Blocks.STRIPPED_CHERRY_LOG.defaultBlockState(),
+                lantern = lantern,
+                hangingLantern = hangingLantern,
+                leafAccent = leafAccent,
+                useMossCarpets = true
+            )
+            BiomeArchetype.TAIGA, BiomeArchetype.OLD_GROWTH_TAIGA, BiomeArchetype.SNOWY_TAIGA,
+            BiomeArchetype.SNOWY_PLAINS, BiomeArchetype.SNOWY_PEAK, BiomeArchetype.ICE_SPIKES -> PathPalette(
+                deckMain = Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                deckAged = Blocks.DARK_OAK_PLANKS.defaultBlockState(),
+                deckAccent = Blocks.STRIPPED_SPRUCE_LOG.defaultBlockState(),
+                slabMain = Blocks.SPRUCE_SLAB.defaultBlockState(),
+                slabAged = Blocks.DARK_OAK_SLAB.defaultBlockState(),
+                stairMain = Blocks.SPRUCE_STAIRS.defaultBlockState(),
+                stairAged = Blocks.DARK_OAK_STAIRS.defaultBlockState(),
+                railMain = Blocks.SPRUCE_FENCE.defaultBlockState(),
+                railAlt = Blocks.DARK_OAK_FENCE.defaultBlockState(),
+                pillarBase = Blocks.SPRUCE_LOG.defaultBlockState(),
+                pillarShaft = Blocks.SPRUCE_FENCE.defaultBlockState(),
+                beam = Blocks.STRIPPED_SPRUCE_LOG.defaultBlockState(),
+                lantern = lantern,
+                hangingLantern = hangingLantern,
+                leafAccent = leafAccent,
+                useMossCarpets = !isSnowy
+            )
+            BiomeArchetype.NETHER_CRIMSON -> PathPalette(
+                deckMain = Blocks.CRIMSON_PLANKS.defaultBlockState(),
+                deckAged = Blocks.DARK_OAK_PLANKS.defaultBlockState(),
+                deckAccent = Blocks.STRIPPED_CRIMSON_STEM.defaultBlockState(),
+                slabMain = Blocks.CRIMSON_SLAB.defaultBlockState(),
+                slabAged = Blocks.BLACKSTONE_SLAB.defaultBlockState(),
+                stairMain = Blocks.CRIMSON_STAIRS.defaultBlockState(),
+                stairAged = Blocks.POLISHED_BLACKSTONE_BRICK_STAIRS.defaultBlockState(),
+                railMain = Blocks.CRIMSON_FENCE.defaultBlockState(),
+                railAlt = Blocks.NETHER_BRICK_FENCE.defaultBlockState(),
+                pillarBase = Blocks.CRIMSON_STEM.defaultBlockState(),
+                pillarShaft = Blocks.CRIMSON_FENCE.defaultBlockState(),
+                beam = Blocks.STRIPPED_CRIMSON_STEM.defaultBlockState(),
+                lantern = lantern,
+                hangingLantern = hangingLantern,
+                leafAccent = leafAccent,
+                useMossCarpets = false
+            )
+            BiomeArchetype.NETHER_WARPED -> PathPalette(
+                deckMain = Blocks.WARPED_PLANKS.defaultBlockState(),
+                deckAged = Blocks.DARK_OAK_PLANKS.defaultBlockState(),
+                deckAccent = Blocks.STRIPPED_WARPED_STEM.defaultBlockState(),
+                slabMain = Blocks.WARPED_SLAB.defaultBlockState(),
+                slabAged = Blocks.BLACKSTONE_SLAB.defaultBlockState(),
+                stairMain = Blocks.WARPED_STAIRS.defaultBlockState(),
+                stairAged = Blocks.POLISHED_BLACKSTONE_BRICK_STAIRS.defaultBlockState(),
+                railMain = Blocks.WARPED_FENCE.defaultBlockState(),
+                railAlt = Blocks.NETHER_BRICK_FENCE.defaultBlockState(),
+                pillarBase = Blocks.WARPED_STEM.defaultBlockState(),
+                pillarShaft = Blocks.WARPED_FENCE.defaultBlockState(),
+                beam = Blocks.STRIPPED_WARPED_STEM.defaultBlockState(),
+                lantern = lantern,
+                hangingLantern = hangingLantern,
+                leafAccent = leafAccent,
+                useMossCarpets = false
+            )
+            else -> PathPalette(
+                deckMain = Blocks.OAK_PLANKS.defaultBlockState(),
+                deckAged = Blocks.SPRUCE_PLANKS.defaultBlockState(),
+                deckAccent = Blocks.STRIPPED_OAK_LOG.defaultBlockState(),
+                slabMain = Blocks.OAK_SLAB.defaultBlockState(),
+                slabAged = Blocks.SPRUCE_SLAB.defaultBlockState(),
+                stairMain = Blocks.OAK_STAIRS.defaultBlockState(),
+                stairAged = Blocks.SPRUCE_STAIRS.defaultBlockState(),
+                railMain = Blocks.OAK_FENCE.defaultBlockState(),
+                railAlt = Blocks.SPRUCE_FENCE.defaultBlockState(),
+                pillarBase = Blocks.OAK_LOG.defaultBlockState(),
+                pillarShaft = Blocks.OAK_FENCE.defaultBlockState(),
+                beam = Blocks.STRIPPED_SPRUCE_LOG.defaultBlockState(),
+                lantern = lantern,
+                hangingLantern = hangingLantern,
+                leafAccent = leafAccent,
+                useMossCarpets = !isDarkOrNether
+            )
+        }
+    }
+
+    private fun buildDreamcoreSkyPath(
+        center: BlockPos,
+        rMax: Double,
+        minWorldY: Int,
+        maxWorldY: Int,
+        topGrid: Map<Long, Int>,
+        waterFootprint: Set<Long>,
+        structFootprint: MutableSet<Long>,
+        groundProbe: Map<Long, Int>,
+        material: SkyPathMaterial,
+        prof: BiomeProfile,
+        stage0: MutableMap<BlockPos, BlockState>,
+        stage1: MutableMap<BlockPos, BlockState>,
+        stage2: MutableMap<BlockPos, BlockState>,
+        rng: Random
+    ) {
+        val pal = buildPathPalette(material, prof)
+
+        // 1. Pick clean rim departure point on the main island (avoiding water ponds & extreme cliff drops)
+        var bestRimPos: BlockPos? = null
+        var bestAngle = 0.0
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (aIdx in 0 until 24) {
+            val ang = aIdx * (2.0 * PI / 24.0)
+            var rimCand: BlockPos? = null
+            for (step in (rMax * 0.45).toInt()..(rMax * 1.35).toInt()) {
+                val wx = (center.x + cos(ang) * step).roundToInt()
+                val wz = (center.z + sin(ang) * step).roundToInt()
+                val k = packXZ(wx, wz)
+                val ty = topGrid[k]
+                if (ty != null && !waterFootprint.contains(k) && !hasNearbyWater(k, waterFootprint, 2)) {
+                    rimCand = BlockPos(wx, ty, wz)
+                }
+            }
+            if (rimCand == null) continue
+            // Match with nearest solid ground probe in this sector
+            var sectorGroundY: Int? = null
+            var bestAngDiff = Double.MAX_VALUE
+            for ((gk, gy) in groundProbe) {
+                val gx = (gk shr 32).toInt()
+                val gz = gk.toInt()
+                val gAng = atan2((gz - center.z).toDouble(), (gx - center.x).toDouble())
+                val diff = abs(atan2(sin(gAng - ang), cos(gAng - ang)))
+                if (diff < bestAngDiff) {
+                    bestAngDiff = diff
+                    sectorGroundY = gy
+                }
+            }
+            val drop = if (sectorGroundY != null) (rimCand.y - sectorGroundY) else 32
+            val flatPenalty = abs(rimCand.y - center.y) * 0.35
+            val solidBonus = if (sectorGroundY != null) 25.0 else 0.0
+            val dropBonus = if (drop in 6..96) 15.0 else -10.0
+            val score = solidBonus + dropBonus - flatPenalty + rng.nextDouble() * 3.0
+            if (score > bestScore) {
+                bestScore = score
+                bestRimPos = rimCand
+                bestAngle = ang
+            }
+        }
+        val startRim = bestRimPos ?: return
+
+        // 2. Choose exact ground landing spot curving gracefully around the island flank
+        val sweepSign = if (rng.nextBoolean()) 1.0 else -1.0
+        var endGround: BlockPos? = null
+        var bestGroundScore = Double.NEGATIVE_INFINITY
+        for ((gk, gy) in groundProbe) {
+            val gx = (gk shr 32).toInt()
+            val gz = gk.toInt()
+            val distFromStart = hypot((gx - startRim.x).toDouble(), (gz - startRim.z).toDouble())
+            val dropY = startRim.y - gy
+            if (dropY < 4 || distFromStart < max(12.0, dropY * 1.15)) continue
+            val gAng = atan2((gz - center.z).toDouble(), (gx - center.x).toDouble())
+            val deltaAng = atan2(sin(gAng - bestAngle), cos(gAng - bestAngle)) * sweepSign
+            // Favor a graceful 35°..115° sweeping arc down to solid ground
+            val arcMatch = 18.0 - abs(deltaAng - 1.15) * 10.0
+            val slopeRatio = distFromStart / max(1, dropY).toDouble()
+            val slopeMatch = if (slopeRatio in 1.25..2.6) 16.0 else -abs(slopeRatio - 1.75) * 5.0
+            val sc = arcMatch + slopeMatch
+            if (sc > bestGroundScore) {
+                bestGroundScore = sc
+                endGround = BlockPos(gx, gy, gz)
+            }
+        }
+        val endPos = endGround ?: run {
+            val fallbackDrop = min(36, max(12, startRim.y - (minWorldY + 6)))
+            val targetAng = bestAngle + sweepSign * 0.95
+            val targetR = rMax + max(18.0, fallbackDrop * 1.45)
+            BlockPos(
+                (center.x + cos(targetAng) * targetR).roundToInt(),
+                max(minWorldY + 2, startRim.y - fallbackDrop),
+                (center.z + sin(targetAng) * targetR).roundToInt()
+            )
+        }
+
+        val totalDrop = (startRim.y - endPos.y).coerceAtLeast(3)
+        val horizDist = hypot((endPos.x - startRim.x).toDouble(), (endPos.z - startRim.z).toDouble()).coerceAtLeast(10.0)
+        // Compute curved Bezier control point sweeping gracefully outward with dreamcore S-curve
+        val midAng = bestAngle + sweepSign * 0.58
+        val midRadius = max(rMax * 1.28, hypot((startRim.x - center.x).toDouble(), (startRim.z - center.z).toDouble()) + horizDist * 0.38)
+        val ctrlX = center.x + cos(midAng) * midRadius
+        val ctrlZ = center.z + sin(midAng) * midRadius
+
+        // Sample smooth curve at ~0.45-block intervals so deck and railings have zero diagonal holes!
+        val estArcLen = (horizDist * 1.35 + totalDrop * 0.65).coerceIn(18.0, 260.0)
+        val sampleCount = (estArcLen / 0.45).roundToInt().coerceIn(28, 520)
+
+        data class PathSample(
+            val x: Int,
+            val y: Int,
+            val z: Int,
+            val tx: Double,
+            val tz: Double,
+            val nx: Double,
+            val nz: Double,
+            val t: Double
+        )
+
+        val rawPts = ArrayList<Triple<Double, Double, Double>>(sampleCount + 1)
+        for (i in 0..sampleCount) {
+            val t = i.toDouble() / sampleCount.toDouble()
+            val u = 1.0 - t
+            val bx = u * u * startRim.x + 2.0 * u * t * ctrlX + t * t * endPos.x
+            val bz = u * u * startRim.z + 2.0 * u * t * ctrlZ + t * t * endPos.z
+            // Add subtle dreamcore wind-ribbon lateral wave in mid-air (zero at start & end)
+            val sway = sin(t * 2.0 * PI) * sin(t * PI) * 2.2 * sweepSign
+            val txRaw = 2.0 * u * (ctrlX - startRim.x) + 2.0 * t * (endPos.x - ctrlX)
+            val tzRaw = 2.0 * u * (ctrlZ - startRim.z) + 2.0 * t * (endPos.z - ctrlZ)
+            val tLen = hypot(txRaw, tzRaw).coerceAtLeast(0.01)
+            val px = bx + (-tzRaw / tLen) * sway
+            val pz = bz + (txRaw / tLen) * sway
+            rawPts.add(Triple(px, 0.0, pz))
+        }
+
+        // Smooth elevation curve: flat departure terrace -> smooth descent -> optional mid-sky overlook terrace -> ground terrace
+        val hasMidBalcony = totalDrop >= 20 && estArcLen >= 38.0
+        val samples = ArrayList<PathSample>(sampleCount + 1)
+        for (i in 0..sampleCount) {
+            val t = i.toDouble() / sampleCount.toDouble()
+            val (px, _, pz) = rawPts[i]
+            val prev = rawPts[max(0, i - 1)]
+            val next = rawPts[min(sampleCount, i + 1)]
+            val dx = next.first - prev.first
+            val dz = next.third - prev.third
+            val dLen = hypot(dx, dz).coerceAtLeast(0.01)
+            val tx = dx / dLen
+            val tz = dz / dLen
+            val nx = -tz
+            val nz = tx
+
+            // Piecewise-smooth walkable elevation profile with flat landings at ends & mid-sky overlook
+            val yFrac = when {
+                t < 0.08 -> 0.0
+                t > 0.92 -> 1.0
+                hasMidBalcony && t in 0.45..0.55 -> 0.50
+                hasMidBalcony && t < 0.45 -> ((t - 0.08) / (0.45 - 0.08)) * 0.50
+                hasMidBalcony -> 0.50 + ((t - 0.55) / (0.92 - 0.55)) * 0.50
+                else -> (t - 0.08) / (0.92 - 0.08)
+            }
+            val wy = (startRim.y - yFrac * totalDrop).roundToInt().coerceIn(minWorldY + 1, maxWorldY - 4)
+            samples.add(PathSample(px.roundToInt(), wy, pz.roundToInt(), tx, tz, nx, nz, t))
+        }
+
+        // Track deck & railing columns so railings never overwrite walkable deck cells
+        val deckCells = HashMap<Long, Int>() // packedXZ -> deckY
+        val deckDirections = HashMap<Long, Direction>() // packedXZ -> uphill direction
+        val stairCells = HashSet<Long>()
+        val balconyCenterIdx = if (hasMidBalcony) sampleCount / 2 else -1
+
+        // 3. Place 3-block-wide walkable deck (widens to 5-wide at Mid-Sky Sanctuary Balcony & Gate Terraces)
+        for (i in samples.indices) {
+            val s = samples[i]
+            val halfDeck = when {
+                hasMidBalcony && abs(i - balconyCenterIdx) <= 4 -> 2.1
+                s.t < 0.06 || s.t > 0.94 -> 1.6
+                else -> 1.25
+            }
+            val prevY = samples[max(0, i - 1)].y
+            val nextY = samples[min(samples.lastIndex, i + 1)].y
+            val isSlopeStep = prevY > s.y || s.y > nextY
+            // Uphill facing direction (towards island start)
+            val uphillDir = when {
+                abs(-s.tx) >= abs(-s.tz) -> if (-s.tx >= 0.0) Direction.EAST else Direction.WEST
+                else -> if (-s.tz >= 0.0) Direction.SOUTH else Direction.NORTH
+            }
+
+            val scan = halfDeck.roundToInt() + 1
+            for (ox in -scan..scan) {
+                for (oz in -scan..scan) {
+                    val perpDist = abs(ox * s.nx + oz * s.nz)
+                    val alongDist = abs(ox * s.tx + oz * s.tz)
+                    if (perpDist > halfDeck || alongDist > 1.1) continue
+
+                    val wx = s.x + ox
+                    val wz = s.z + oz
+                    val key = packXZ(wx, wz)
+                    structFootprint.add(key)
+
+                    // Only keep the highest deck at overlapping tight curves
+                    val existingY = deckCells[key]
+                    if (existingY != null && existingY >= s.y) continue
+                    deckCells[key] = s.y
+                    deckDirections[key] = uphillDir
+                    if (isSlopeStep && perpDist <= 1.15) {
+                        stairCells.add(key)
+                    } else {
+                        stairCells.remove(key)
+                    }
+                }
+            }
+        }
+
+        // Materialize deck blocks, underside aged structural thickness, & clear headroom
+        val pathSeed = rng.nextLong()
+        for ((key, wy) in deckCells) {
+            val wx = (key shr 32).toInt()
+            val wz = key.toInt()
+            val ageNoise = fbm2d(pathSeed, wx * 0.25, wz * 0.25, 2)
+            val isStair = stairCells.contains(key)
+            val uphillDir = deckDirections[key] ?: Direction.NORTH
+
+            // Clear 4 blocks of air overhead so nothing obstructs walking
+            for (cy in (wy + 1)..min(maxWorldY, wy + 5)) {
+                val cp = BlockPos(wx, cy, wz)
+                stage0.remove(cp)
+                stage1.remove(cp)
+                stage2.remove(cp)
+            }
+
+            val topBlock = when {
+                isStair -> {
+                    val baseStair = if (ageNoise > 0.56) pal.stairAged else pal.stairMain
+                    baseStair.setValue(StairBlock.FACING, uphillDir).setValue(StairBlock.HALF, Half.BOTTOM)
+                }
+                ageNoise > 0.66 -> pal.deckAged
+                ageNoise < 0.24 -> pal.deckAccent
+                else -> pal.deckMain
+            }
+            val deckPos = BlockPos(wx, wy, wz)
+            stage0[deckPos] = topBlock
+            // Solid aged support underside beneath stairs & deck so bridge has satisfying silhouette from below
+            val supportBlock = if (isStair) pal.deckMain else if (ageNoise > 0.58) pal.beam else pal.deckAged
+            stage0[deckPos.below()] = supportBlock
+            if (ageNoise > 0.68 && wy - 2 >= minWorldY) {
+                stage0[deckPos.below(2)] = pal.beam
+            }
+            // Subtle aged moss carpet spots on flat deck edges
+            if (pal.useMossCarpets && !isStair && ageNoise > 0.78 && rng.nextDouble() < 0.22) {
+                stage2[deckPos.above()] = Blocks.MOSS_CARPET.defaultBlockState()
+            }
+        }
+
+        // Anchor the ground landing pad down into solid soil/stone so it never floats above sloped grass
+        for ((key, wy) in deckCells) {
+            val wx = (key shr 32).toInt()
+            val wz = key.toInt()
+            if (hypot((wx - endPos.x).toDouble(), (wz - endPos.z).toDouble()) <= 5.5) {
+                for (py in 1..4) {
+                    val fy = wy - py
+                    if (fy < minWorldY) break
+                    val fp = BlockPos(wx, fy, wz)
+                    if (!stage0.containsKey(fp)) {
+                        stage0[fp] = pal.beam
+                    }
+                }
+            }
+        }
+
+        // 4. Build continuous aged Side Railings ("路旁边要有栅栏看着很有年代感") + Lantern Posts + Hanging Vines
+        val railCols = HashMap<Long, Int>() // packedXZ -> deckY
+        for (s in samples) {
+            val halfDeck = when {
+                hasMidBalcony && abs(s.t - 0.50) <= 0.05 -> 2.1
+                s.t < 0.06 || s.t > 0.94 -> 1.6
+                else -> 1.25
+            }
+            val railOffset = halfDeck + 0.75
+            for (side in listOf(-1.0, 1.0)) {
+                val rx = (s.x + s.nx * railOffset * side).roundToInt()
+                val rz = (s.z + s.nz * railOffset * side).roundToInt()
+                val rk = packXZ(rx, rz)
+                if (deckCells.containsKey(rk)) continue
+                structFootprint.add(rk)
+                val cur = railCols[rk]
+                if (cur == null || s.y > cur) {
+                    railCols[rk] = s.y
+                }
+            }
+        }
+
+        for ((rk, ry) in railCols) {
+            val wx = (rk shr 32).toInt()
+            val wz = rk.toInt()
+            val ageNoise = fbm2d(pathSeed + 41L, wx * 0.30, wz * 0.30, 2)
+            val basePos = BlockPos(wx, ry, wz)
+
+            // Curb block under the railing + solid trim underneath
+            stage0[basePos] = if (ageNoise > 0.55) pal.deckAged else pal.deckMain
+            stage0[basePos.below()] = pal.beam
+
+            // Occasional subtle weathered 1-block moss/vine gap in old stone walls for authentic age (mostly continuous!)
+            val postHash = Math.floorMod(wx * 31 + wz * 17, 11)
+            val isLampPost = postHash == 0
+            val isMidPillar = postHash == 5
+
+            // Clear headroom above railing
+            for (cy in (ry + 1)..min(maxWorldY, ry + 4)) {
+                val cp = BlockPos(wx, cy, wz)
+                stage0.remove(cp)
+                stage1.remove(cp)
+                stage2.remove(cp)
+            }
+
+            if (isLampPost) {
+                stage0[basePos.above(1)] = pal.pillarBase
+                stage0[basePos.above(2)] = pal.pillarShaft
+                stage1[basePos.above(3)] = pal.lantern
+            } else if (isMidPillar) {
+                stage0[basePos.above(1)] = pal.pillarBase
+                stage0[basePos.above(2)] = pal.railAlt
+                if (pal.useMossCarpets && rng.nextDouble() < 0.35) {
+                    stage2[basePos.above(3)] = pal.leafAccent
+                }
+            } else {
+                val railState = if (ageNoise > 0.62) pal.railAlt else pal.railMain
+                stage0[basePos.above(1)] = railState
+            }
+
+            // Draping vines & dreamcore glow-berries hanging gently off railing edges
+            if (pal.useMossCarpets && rng.nextDouble() < 0.16) {
+                val hangLen = rng.nextInt(2, 5)
+                val useGlow = rng.nextDouble() < 0.38
+                for (d in 1..hangLen) {
+                    val hp = BlockPos(wx, ry - d, wz)
+                    if (hp.y <= minWorldY || stage0.containsKey(hp) || stage1.containsKey(hp)) break
+                    stage2[hp] = if (useGlow) {
+                        if (d < hangLen) Blocks.CAVE_VINES_PLANT.defaultBlockState() else Blocks.CAVE_VINES.defaultBlockState()
+                    } else {
+                        Blocks.VINE.defaultBlockState().setValue(VineBlock.UP, d == 1)
+                    }
+                }
+            }
+        }
+
+        // 5. Build Dreamcore Ancient Archways (Island Departure Gate, Mid-Sky Cloud Sanctuary Gate, Ground Gate)
+        val gateIndices = buildList {
+            add((sampleCount * 0.04).roundToInt().coerceIn(2, samples.lastIndex))
+            if (hasMidBalcony) add(balconyCenterIdx)
+            add((sampleCount * 0.94).roundToInt().coerceIn(2, samples.lastIndex - 1))
+        }
+        for (gIdx in gateIndices) {
+            val gs = samples[gIdx]
+            val gateHalfW = if (gIdx == balconyCenterIdx) 2 else 2
+            val pillarL = BlockPos((gs.x - gs.nx * gateHalfW).roundToInt(), gs.y, (gs.z - gs.nz * gateHalfW).roundToInt())
+            val pillarR = BlockPos((gs.x + gs.nx * gateHalfW).roundToInt(), gs.y, (gs.z + gs.nz * gateHalfW).roundToInt())
+
+            for (pillarBase in listOf(pillarL, pillarR)) {
+                structFootprint.add(packXZ(pillarBase.x, pillarBase.z))
+                stage0[pillarBase] = pal.pillarBase
+                stage0[pillarBase.above(1)] = pal.pillarBase
+                stage0[pillarBase.above(2)] = pal.pillarShaft
+                stage0[pillarBase.above(3)] = pal.pillarShaft
+                stage0[pillarBase.above(4)] = pal.pillarBase
+                stage2[pillarBase.above(5)] = pal.leafAccent
+            }
+
+            // Arch lintel bridging across the top (y + 4 / y + 5) with hanging dreamcore lantern
+            val steps = 6
+            for (k in 0..steps) {
+                val frac = k.toDouble() / steps.toDouble()
+                val lx = (pillarL.x + (pillarR.x - pillarL.x) * frac).roundToInt()
+                val lz = (pillarL.z + (pillarR.z - pillarL.z) * frac).roundToInt()
+                val archBoost = if (k in 2..4) 5 else 4
+                val topPos = BlockPos(lx, gs.y + archBoost, lz)
+                stage0[topPos] = if (k in 2..4) pal.slabMain.setValue(SlabBlock.TYPE, SlabType.BOTTOM) else pal.deckAged
+                if (k == 3) {
+                    stage1[BlockPos(lx, gs.y + archBoost - 1, lz)] = pal.hangingLantern
+                } else if (k == 1 || k == 5) {
+                    stage2[topPos.above()] = pal.leafAccent
+                }
+            }
+
+            // Mid-sky Sanctuary Balcony: flower pot / mossy lantern table + drifting Dreamcore cloud wisps!
+            if (gIdx == balconyCenterIdx) {
+                val benchPos = BlockPos((gs.x + gs.nx * 1.4).roundToInt(), gs.y + 1, (gs.z + gs.nz * 1.4).roundToInt())
+                stage0[benchPos] = pal.slabAged.setValue(SlabBlock.TYPE, SlabType.BOTTOM)
+                stage2[benchPos.above()] = Blocks.FLOWER_POT.defaultBlockState()
+
+                // Drifting dreamcore cloud & calcite/end-rod wisps beside the balcony (strictly outside the railings)
+                for (wispSide in listOf(-1.0, 1.0)) {
+                    val wDist = 5.2 + rng.nextDouble() * 2.4
+                    val wx = (gs.x + gs.nx * wDist * wispSide).roundToInt()
+                    val wz = (gs.z + gs.nz * wDist * wispSide).roundToInt()
+                    val wy = gs.y + rng.nextInt(-1, 3)
+                    val wp = BlockPos(wx, wy, wz)
+                    if (!deckCells.containsKey(packXZ(wx, wz)) && !railCols.containsKey(packXZ(wx, wz))) {
+                        stage0[wp] = Blocks.CALCITE.defaultBlockState()
+                        stage2[wp.east()] = Blocks.WHITE_STAINED_GLASS.defaultBlockState()
+                        stage2[wp.west()] = Blocks.WHITE_STAINED_GLASS.defaultBlockState()
+                        stage1[wp.above()] = Blocks.END_ROD.defaultBlockState()
+                    }
+                }
+            }
+        }
+    }
+
     private fun buildSkyBridge(
         a: BlockPos,
         b: BlockPos,
@@ -2393,7 +3024,7 @@ object SkyIslandGenerator {
         lobes: List<IslandLobe>,
         satellitesOnly: Boolean,
         minWorldY: Int,
-        topGrid: Map<Long, Int>,
+        topGrid: MutableMap<Long, Int>,
         structFootprint: Set<Long>,
         waterFootprint: MutableSet<Long>,
         prof: BiomeProfile,
@@ -2407,17 +3038,17 @@ object SkyIslandGenerator {
         }
         if (eligibleLobes.isEmpty()) return
 
-        // Roll natural ponds/lava pools/deltas across main island + satellite islands
         val isBasaltDelta = prof.archetype == BiomeArchetype.NETHER_BASALT
+        val isLava = prof.fluidBlock.`is`(Blocks.LAVA)
         val isDesert = prof.archetype == BiomeArchetype.DESERT
         val pondRoll = rng.nextDouble()
         val pondCount = if (satellitesOnly) {
-            if (rng.nextDouble() < 0.45) 1 else 0
+            if (rng.nextDouble() < 0.40) 1 else 0
         } else if (isBasaltDelta) {
             when {
                 rMax < 12.0 -> 2
                 rMax < 26.0 -> rng.nextInt(3, 6)
-                else -> rng.nextInt(5, 9)
+                else -> rng.nextInt(4, 8)
             }
         } else if (isDesert) {
             if (pondRoll < 0.65) 0 else 1
@@ -2450,7 +3081,6 @@ object SkyIslandGenerator {
         val mainLobes = eligibleLobes.filter { !it.isSatellite }
 
         for (pIdx in 0 until pondCount) {
-            // Allow ponds on satellite mini-islands too (especially for 2nd/3rd pond or randomly on 1st)
             val targetLobe = when {
                 satellitesOnly -> satLobes[rng.nextInt(satLobes.size)]
                 pIdx >= 1 && satLobes.isNotEmpty() && rng.nextDouble() < 0.60 -> satLobes[rng.nextInt(satLobes.size)]
@@ -2461,13 +3091,13 @@ object SkyIslandGenerator {
             val lobeCx = (center.x + targetLobe.dx).roundToInt()
             val lobeCz = (center.z + targetLobe.dz).roundToInt()
 
-            // Varied pond radius & multi-lobe organic shape (Basalt Deltas uses compact 1-2 deep delta pools!)
+            // Vanilla LakeFeature / DeltaFeature proportions: shallow irregular deltas in Basalt Deltas, organic lakes elsewhere
             val baseR = if (isBasaltDelta) {
-                (lobeR * (0.11 + rng.nextDouble() * 0.11)).coerceIn(1.6, 4.2)
+                (lobeR * (0.08 + rng.nextDouble() * 0.08)).coerceIn(1.35, 3.1)
             } else {
-                (lobeR * (0.16 + rng.nextDouble() * 0.16)).coerceIn(2.0, 7.2)
+                (lobeR * (0.15 + rng.nextDouble() * 0.15)).coerceIn(2.2, 6.8)
             }
-            val lobeCount = rng.nextInt(2, 4) // 2 or 3 overlapping rotated ellipses = kidney / crescent / irregular lake!
+            val lobeCount = rng.nextInt(2, 4)
             val lobeDx = DoubleArray(lobeCount)
             val lobeDz = DoubleArray(lobeCount)
             val lobeRx = DoubleArray(lobeCount)
@@ -2485,9 +3115,8 @@ object SkyIslandGenerator {
                 lobeCos[li] = cos(yaw)
                 lobeSin[li] = sin(yaw)
             }
-            val scanPr = (baseR * 1.9).roundToInt() + 2
+            val scanPr = (baseR * 2.0).roundToInt() + 3
             val pondSeed = rng.nextLong()
-            val steppedCascade = pIdx == 0 && baseR >= 4.0 && rng.nextDouble() < 0.35
 
             var bestPx = lobeCx
             var bestPz = lobeCz
@@ -2499,7 +3128,7 @@ object SkyIslandGenerator {
                 val cx = lobeCx + rng.nextInt(-maxOff, maxOff + 1)
                 val cz = lobeCz + rng.nextInt(-maxOff, maxOff + 1)
                 if (hypot((cx - lobeCx).toDouble(), (cz - lobeCz).toDouble()) > lobeR * 0.62) continue
-                if (placedCenters.any { hypot((it.x - cx).toDouble(), (it.z - cz).toDouble()) < baseR * 2.4 + 4.0 }) continue
+                if (placedCenters.any { hypot((it.x - cx).toDouble(), (it.z - cz).toDouble()) < baseR * 2.3 + 3.5 }) continue
 
                 var allSolid = true
                 var minRim = Int.MAX_VALUE
@@ -2507,14 +3136,14 @@ object SkyIslandGenerator {
                 for (dx in -scanPr..scanPr) {
                     for (dz in -scanPr..scanPr) {
                         val minD = minLobeNormDist(dx.toDouble(), dz.toDouble(), lobeDx, lobeDz, lobeRx, lobeRz, lobeCos, lobeSin)
-                        if (minD > 1.35) continue
+                        if (minD > 1.42) continue
                         val k = packXZ(cx + dx, cz + dz)
                         val ty = topGrid[k]
                         if (ty == null || structFootprint.contains(k) || waterFootprint.contains(k)) {
                             allSolid = false
                             break
                         }
-                        if (minD >= 0.88) {
+                        if (minD >= 0.92) {
                             minRim = min(minRim, ty)
                         } else {
                             maxCenterTop = max(maxCenterTop, ty)
@@ -2522,7 +3151,7 @@ object SkyIslandGenerator {
                     }
                     if (!allSolid) break
                 }
-                if (allSolid && minRim != Int.MAX_VALUE && maxCenterTop - minRim <= 5) {
+                if (allSolid && minRim != Int.MAX_VALUE && maxCenterTop - minRim <= 4) {
                     bestPx = cx
                     bestPz = cz
                     bestMinRim = minRim
@@ -2533,7 +3162,8 @@ object SkyIslandGenerator {
             if (!found) continue
             placedCenters.add(BlockPos(bestPx, bestMinRim, bestPz))
 
-            val waterY = max(minWorldY + 3, bestMinRim - 1)
+            // Basalt Deltas puddles sit flush at rim level (1 block deep); vanilla lakes sit 1 block recessed in a smooth concave bowl
+            val waterY = if (isBasaltDelta) max(minWorldY + 3, bestMinRim) else max(minWorldY + 3, bestMinRim - 1)
             val carvedCols = HashSet<Long>()
             val waterColsY = HashMap<Long, Int>()
 
@@ -2541,89 +3171,121 @@ object SkyIslandGenerator {
                 for (dz in -scanPr..scanPr) {
                     val wx = bestPx + dx
                     val wz = bestPz + dz
-                    val warp = (fbm2d(pondSeed, wx * 0.22, wz * 0.22, 2) - 0.5) * 0.44
+                    val warp = (fbm2d(pondSeed, wx * 0.24, wz * 0.24, 2) - 0.5) * 0.42
                     val minD = minLobeNormDist(dx.toDouble(), dz.toDouble(), lobeDx, lobeDz, lobeRx, lobeRz, lobeCos, lobeSin) + warp
                     if (minD > 1.0) continue
 
                     val key = packXZ(wx, wz)
                     val topY = topGrid[key] ?: continue
 
-                    val localWaterY = if (steppedCascade && dx > 1) waterY - 1 else waterY
+                    // Authentic vanilla concave basin depth profile: shallow shore (1) -> middle (2) -> deep center (3)
                     val pondDepth = if (isBasaltDelta) {
-                        if (minD < 0.45) 2 else 1
+                        1
                     } else when {
-                        minD < 0.36 -> 3
-                        minD < 0.72 -> 2
+                        minD < 0.34 -> 3
+                        minD < 0.68 -> 2
                         else -> 1
                     }
-                    val floorY = max(minWorldY + 1, localWaterY - pondDepth)
+                    val floorY = max(minWorldY + 1, waterY - pondDepth)
 
-                    for (wy in (localWaterY + 1)..(topY + 2)) {
+                    // Carve clean open air dome above fluid surface so banks never overhang awkwardly
+                    val clearTop = max(topY + 2, waterY + 3)
+                    for (wy in (waterY + 1)..clearTop) {
                         stage0.remove(BlockPos(wx, wy, wz))
                     }
-                    for (wy in (floorY + 1)..localWaterY) {
+                    for (wy in (floorY + 1)..waterY) {
                         val p = BlockPos(wx, wy, wz)
                         stage0.remove(p)
-                        val placeFrozenTop = isCold && wy == localWaterY && !prof.fluidBlock.`is`(Blocks.LAVA) &&
-                            (minD > 0.65 || fbm2d(pondSeed + 31L, wx * 0.3, wz * 0.3, 2) > 0.56)
+                        val placeFrozenTop = isCold && wy == waterY && !isLava &&
+                            (minD > 0.66 || fbm2d(pondSeed + 31L, wx * 0.3, wz * 0.3, 2) > 0.58)
                         stage1[p] = if (placeFrozenTop) Blocks.ICE.defaultBlockState() else prof.fluidBlock
                     }
+                    val bedNoise = fbm2d(pondSeed + 97L, wx * 0.28, wz * 0.28, 2)
                     val floorMat = when {
-                        isBasaltDelta -> if (rng.nextDouble() < 0.35) Blocks.MAGMA_BLOCK.defaultBlockState() else Blocks.BLACKSTONE.defaultBlockState()
-                        prof.fluidBlock.`is`(Blocks.LAVA) -> if (rng.nextDouble() < 0.25) Blocks.MAGMA_BLOCK.defaultBlockState() else prof.accentRock
-                        pondDepth >= 2 && rng.nextDouble() < 0.28 -> Blocks.CLAY.defaultBlockState()
-                        pondDepth >= 2 && rng.nextDouble() < 0.32 -> Blocks.GRAVEL.defaultBlockState()
+                        isBasaltDelta -> if (bedNoise > 0.72) Blocks.MAGMA_BLOCK.defaultBlockState() else if (bedNoise > 0.42) Blocks.BLACKSTONE.defaultBlockState() else Blocks.BASALT.defaultBlockState()
+                        isLava -> if (bedNoise > 0.80) Blocks.MAGMA_BLOCK.defaultBlockState() else prof.deepBlock
+                        pondDepth >= 2 && bedNoise > 0.68 -> Blocks.CLAY.defaultBlockState()
+                        pondDepth >= 2 && bedNoise < 0.32 -> Blocks.GRAVEL.defaultBlockState()
+                        pondDepth == 1 && !isCold && bedNoise > 0.48 -> Blocks.SAND.defaultBlockState()
                         else -> safeFloor
                     }
                     stage0[BlockPos(wx, floorY, wz)] = floorMat
                     carvedCols.add(key)
                     waterFootprint.add(key)
-                    waterColsY[key] = localWaterY
+                    waterColsY[key] = waterY
+                    topGrid[key] = floorY
 
-                    // Occasional lily pad or seagrass on calm non-frozen water
-                    if (!isCold && isLush && !prof.fluidBlock.`is`(Blocks.LAVA) && minD in 0.35..0.85 && rng.nextDouble() < 0.14) {
-                        stage2[BlockPos(wx, localWaterY + 1, wz)] = Blocks.LILY_PAD.defaultBlockState()
+                    // Occasional lily pad on calm lush water
+                    if (!isCold && isLush && !isLava && minD in 0.32..0.82 && rng.nextDouble() < 0.14) {
+                        stage2[BlockPos(wx, waterY + 1, wz)] = Blocks.LILY_PAD.defaultBlockState()
                     }
                 }
             }
 
-            // Sealed natural shoreline banks + gentle 1-block grading on steep surrounding turf
-            val dirs = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
-            for (key in carvedCols) {
-                val wx = (key shr 32).toInt()
-                val wz = key.toInt()
-                val localWY = waterColsY[key] ?: waterY
-                for ((ox, oz) in dirs) {
-                    val nk = packXZ(wx + ox, wz + oz)
-                    if (carvedCols.contains(nk)) continue
-                    for (wy in max(minWorldY + 1, localWY - 2)..localWY) {
-                        val np = BlockPos(wx + ox, wy, wz + oz)
-                        if (!stage0.containsKey(np) && !stage1.containsKey(np)) {
-                            stage0[np] = if (wy == localWY) prof.topBlock else safeFloor
-                        }
-                    }
-                    // Soften sudden >2 block vertical walls right at the pond rim
-                    val origTop = topGrid[nk]
-                    if (origTop != null && origTop > localWY + 1) {
-                        for (cy in (localWY + 2)..origTop) {
-                            stage0.remove(BlockPos(wx + ox, cy, wz + oz))
-                        }
-                        stage0[BlockPos(wx + ox, localWY + 1, wz + oz)] = prof.topBlock
-                    }
-                    val bankTop = BlockPos(wx + ox, localWY, wz + oz)
-                    if (stage0.containsKey(bankTop) && stage0.containsKey(bankTop.below()) && !stage0.containsKey(bankTop.above()) && (isBasaltDelta || rng.nextDouble() < 0.52)) {
-                        stage0[bankTop] = when {
-                            isBasaltDelta -> when {
-                                rng.nextDouble() < 0.42 -> Blocks.MAGMA_BLOCK.defaultBlockState()
-                                rng.nextDouble() < 0.55 -> Blocks.BLACKSTONE.defaultBlockState()
-                                else -> Blocks.BASALT.defaultBlockState()
+            // Smooth vanilla LakeFeature concave shoreline & bank grading (NO artificial sand/magma checkerboard rings!)
+            val bankScan = scanPr + 2
+            for (dx in -bankScan..bankScan) {
+                for (dz in -bankScan..bankScan) {
+                    val wx = bestPx + dx
+                    val wz = bestPz + dz
+                    val key = packXZ(wx, wz)
+                    if (carvedCols.contains(key)) continue
+                    val origTop = topGrid[key] ?: continue
+
+                    val warp = (fbm2d(pondSeed, wx * 0.24, wz * 0.24, 2) - 0.5) * 0.42
+                    val minD = minLobeNormDist(dx.toDouble(), dz.toDouble(), lobeDx, lobeDz, lobeRx, lobeRz, lobeCos, lobeSin) + warp
+                    if (minD > 1.48) continue
+
+                    // Ensure solid containment along immediate 4-neighbor rim
+                    val touchesFluid = carvedCols.contains(packXZ(wx + 1, wz)) ||
+                        carvedCols.contains(packXZ(wx - 1, wz)) ||
+                        carvedCols.contains(packXZ(wx, wz + 1)) ||
+                        carvedCols.contains(packXZ(wx, wz - 1))
+
+                    if (touchesFluid) {
+                        for (wy in max(minWorldY + 1, waterY - 2)..waterY) {
+                            val np = BlockPos(wx, wy, wz)
+                            if (!stage0.containsKey(np) && !stage1.containsKey(np)) {
+                                stage0[np] = if (wy == waterY) {
+                                    when {
+                                        isBasaltDelta -> if (rng.nextDouble() < 0.20) Blocks.MAGMA_BLOCK.defaultBlockState() else if (rng.nextDouble() < 0.45) Blocks.BLACKSTONE.defaultBlockState() else Blocks.BASALT.defaultBlockState()
+                                        isLava -> prof.deepBlock
+                                        isDesert -> Blocks.GRASS_BLOCK.defaultBlockState()
+                                        else -> prof.topBlock
+                                    }
+                                } else safeFloor
                             }
-                            prof.fluidBlock.`is`(Blocks.LAVA) -> if (rng.nextDouble() < 0.30) Blocks.MAGMA_BLOCK.defaultBlockState() else prof.accentRock
-                            prof.archetype == BiomeArchetype.MUSHROOM -> prof.topBlock
-                            isCold -> Blocks.GRAVEL.defaultBlockState()
-                            isDesert -> Blocks.GRASS_BLOCK.defaultBlockState()
-                            prof.archetype == BiomeArchetype.MANGROVE_SWAMP || prof.archetype == BiomeArchetype.SWAMP -> Blocks.MUD.defaultBlockState()
-                            else -> Blocks.SAND.defaultBlockState()
+                        }
+                    }
+
+                    // Smooth natural concave bank height (max waterY + 1 at inner bank, waterY + 2 at outer bank)
+                    val maxAllowedBankY = if (touchesFluid) waterY + (if (minD < 1.15) 0 else 1) else waterY + 2
+                    if (origTop > maxAllowedBankY) {
+                        for (cy in (maxAllowedBankY + 1)..origTop) {
+                            stage0.remove(BlockPos(wx, cy, wz))
+                        }
+                        val rimSurface = when {
+                            isBasaltDelta -> {
+                                val rNoise = fbm2d(pondSeed + 19L, wx * 0.32, wz * 0.32, 2)
+                                when {
+                                    touchesFluid && rNoise > 0.74 -> Blocks.MAGMA_BLOCK.defaultBlockState()
+                                    rNoise > 0.46 -> Blocks.BLACKSTONE.defaultBlockState()
+                                    else -> Blocks.BASALT.defaultBlockState()
+                                }
+                            }
+                            isLava -> if (touchesFluid) prof.deepBlock else prof.topBlock
+                            isDesert && touchesFluid -> Blocks.GRASS_BLOCK.defaultBlockState()
+                            else -> prof.topBlock
+                        }
+                        stage0[BlockPos(wx, maxAllowedBankY, wz)] = rimSurface
+                        topGrid[key] = maxAllowedBankY
+                    } else if (touchesFluid && isLava) {
+                        // In lava lakes, replace exposed grass/dirt directly bordering lava with natural stone/blackstone/netherrack
+                        val curTop = stage0[BlockPos(wx, origTop, wz)]
+                        if (curTop != null && !curTop.`is`(Blocks.BASALT) && !curTop.`is`(Blocks.BLACKSTONE) && !curTop.`is`(Blocks.MAGMA_BLOCK)) {
+                            stage0[BlockPos(wx, origTop, wz)] = if (isBasaltDelta) {
+                                if (rng.nextDouble() < 0.22) Blocks.MAGMA_BLOCK.defaultBlockState() else Blocks.BASALT.defaultBlockState()
+                            } else prof.deepBlock
                         }
                     }
                 }

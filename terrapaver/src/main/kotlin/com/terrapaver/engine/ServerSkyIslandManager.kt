@@ -424,7 +424,13 @@ object ServerSkyIslandManager {
                         }
                     }
                     job.blockBackups.putIfAbsent(pos, cur)
-                    job.level.setBlock(pos, item.state, 2)
+                    val b = item.state.block
+                    val setFlags = if (b is net.minecraft.world.level.block.FenceBlock ||
+                        b is net.minecraft.world.level.block.WallBlock ||
+                        b is net.minecraft.world.level.block.StairBlock ||
+                        b is net.minecraft.world.level.block.VineBlock
+                    ) 3 else 2
+                    job.level.setBlock(pos, item.state, setFlags)
                     placedThisTick++
                 }
                 discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
@@ -616,9 +622,13 @@ object ServerSkyIslandManager {
 
             if (job.cfg.generateWaterFeature) {
                 val lakes = (if (useSec) job.secondaryLakeFeatures else job.lakeFeatures).filter { isAllowedVanillaFeature(job, it) }
-                if (lakes.isNotEmpty() && job.mcRand.nextFloat() < 0.35f) {
+                val interiorForLake = job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(anchor.x + 4, anchor.z)) &&
+                    job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(anchor.x - 4, anchor.z)) &&
+                    job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(anchor.x, anchor.z + 4)) &&
+                    job.plan.columnEnvelopes.containsKey(SkyIslandGenerator.packXZ(anchor.x, anchor.z - 4))
+                if (lakes.isNotEmpty() && interiorForLake && job.mcRand.nextFloat() < 0.45f) {
                     val feat = lakes[job.mcRand.nextInt(lakes.size)]
-                    if (placeFeatureGuarded(job, feat, anchor, rx = 8, ryDown = 4, ryUp = 4, kind = FeatureKind.SURFACE_STRUCT_OR_LAKE)) {
+                    if (placeFeatureGuarded(job, feat, anchor, rx = 10, ryDown = 5, ryUp = 5, kind = FeatureKind.SURFACE_STRUCT_OR_LAKE)) {
                         job.featuresPlacedCount++
                     }
                 }

@@ -641,12 +641,13 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
         // Card 2: Water & Sky
         y += 8
-        var waterRows = 2 // Water toggle + Debris
+        var waterRows = 3 // Water toggle + Debris + Sky Path toggle
         if (cfg.generateWaterFeature) {
             waterRows++ // Waterfall toggle
             if (cfg.skyWaterfall) waterRows++ // Freefall toggle
         }
-        y = drawSectionCard(g, x, y, w, 24 + waterRows * 26) { cx, cy, cw ->
+        val pathMatH = if (cfg.generateSkyPath) 32 else 0
+        y = drawSectionCard(g, x, y, w, 24 + waterRows * 26 + pathMatH) { cx, cy, cw ->
             drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.water_sky"))
             var ry = cy + 18
             drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.water"), cfg.generateWaterFeature, true, mouseX, mouseY) {
@@ -667,6 +668,32 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             }
             drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.debris"), cfg.generateFloatingDebris, true, mouseX, mouseY) {
                 cfg.generateFloatingDebris = !cfg.generateFloatingDebris; save()
+            }
+            ry += 26
+            drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.sky_path"), cfg.generateSkyPath, true, mouseX, mouseY) {
+                cfg.generateSkyPath = !cfg.generateSkyPath; save()
+            }
+            if (cfg.generateSkyPath) {
+                ry += 26
+                val mats = SkyPathMaterial.entries
+                val colW = (cw - 18) / 2
+                mats.forEachIndexed { idx, pm ->
+                    drawChoiceChip(
+                        g,
+                        cx + 10 + idx * (colW + 8),
+                        ry,
+                        colW,
+                        22,
+                        I18n.get(pm.key),
+                        cfg.skyPathMaterial == pm,
+                        true,
+                        mouseX,
+                        mouseY
+                    ) {
+                        cfg.skyPathMaterial = pm
+                        save()
+                    }
+                }
             }
         }
 
@@ -756,6 +783,21 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         if (cfg.generateFloatingDebris) {
             M3Draw.fillCircle(g, midX - halfSpan - 12, topSurfY + 12, 3, 0xFF7B8B9A.toInt())
             M3Draw.fillCircle(g, midX + halfSpan + 11, topSurfY + 18, 2, 0xFF7B8B9A.toInt())
+        }
+
+        if (cfg.generateSkyPath) {
+            val pathCol = if (cfg.skyPathMaterial == SkyPathMaterial.WOOD) 0xFFB08456.toInt() else 0xFF9FB0BE.toInt()
+            val groundY = boxY + boxH - 14
+            val steps = 9
+            for (s in 0..steps) {
+                val frac = s.toFloat() / steps.toFloat()
+                val px = (midX - halfSpan + 3 - sin(frac * PI) * 14.0 - frac * 10.0).roundToInt()
+                val py = (topSurfY + frac * (groundY - topSurfY)).roundToInt()
+                g.fill(px - 2, py, px + 3, py + 2, pathCol)
+                if (s % 3 == 0) {
+                    g.fill(px, py - 2, px + 1, py, 0xFFFFDF84.toInt())
+                }
+            }
         }
 
         var sy = boxY + boxH + 10

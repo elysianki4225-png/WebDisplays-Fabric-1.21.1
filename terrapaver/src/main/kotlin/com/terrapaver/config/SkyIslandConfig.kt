@@ -42,6 +42,11 @@ enum class SkyVanillaRuinMode(val key: String) {
     TRAIL_RUINS("terrapaver.island.vruin.trail")
 }
 
+enum class SkyPathMaterial(val key: String) {
+    STONE("terrapaver.island.path.stone"),
+    WOOD("terrapaver.island.path.wood")
+}
+
 data class SkyIslandConfig(
     var biomeMode: SkyBiomeMode = SkyBiomeMode.SELECTED,
     var targetBiome: String = "minecraft:cherry_grove",
@@ -65,6 +70,8 @@ data class SkyIslandConfig(
     var generateWaterFeature: Boolean = true,
     var skyWaterfall: Boolean = true,
     var waterfallFreefall: Boolean = false,
+    var generateSkyPath: Boolean = true,
+    var skyPathMaterial: SkyPathMaterial = SkyPathMaterial.STONE,
     var generateCavesAndOres: Boolean = true,
     var generateHangingDetails: Boolean = true,
     var generateFloatingDebris: Boolean = true,
@@ -96,6 +103,8 @@ data class SkyIslandConfig(
         c.generateBridges = false
         @Suppress("USELESS_ELVIS")
         c.vanillaRuinMode = c.vanillaRuinMode ?: SkyVanillaRuinMode.AUTO_MATCH
+        @Suppress("USELESS_ELVIS")
+        c.skyPathMaterial = c.skyPathMaterial ?: SkyPathMaterial.STONE
         @Suppress("USELESS_ELVIS")
         c.targetBiome = (c.targetBiome ?: "minecraft:cherry_grove").trim().ifEmpty { "minecraft:cherry_grove" }
         @Suppress("USELESS_ELVIS")
