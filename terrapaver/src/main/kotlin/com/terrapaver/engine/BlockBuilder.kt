@@ -23,7 +23,9 @@ import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 class UndoSnapshot(val maxEntries: Int = 260_000) {
     private val map = LinkedHashMap<Long, BlockState>(4096)
@@ -63,6 +65,7 @@ class BlockBuilder(
     private var healList: List<BlendColMeta>? = null
     private var healPass = 0
     private var healCursor = 0
+    private var clearCursor = 0
 
     var placedCount: Int = 0
         private set
@@ -79,9 +82,26 @@ class BlockBuilder(
         }
     }
 
+    private fun distToSegmentSq(px: Double, pz: Double, ax: Double, az: Double, bx: Double, bz: Double): Pair<Double, Double> {
+        val abx = bx - ax
+        val abz = bz - az
+        val lenSq = abx * abx + abz * abz
+        if (lenSq < 1e-6) {
+            val dx = px - ax
+            val dz = pz - az
+            return (dx * dx + dz * dz) to 0.0
+        }
+        val t = (((px - ax) * abx + (pz - az) * abz) / lenSq).coerceIn(0.0, 1.0)
+        val cx = ax + abx * t
+        val cz = az + abz * t
+        val dx = px - cx
+        val dz = pz - cz
+        return (dx * dx + dz * dz) to t
+    }
+
     /**
-     * Returns true if column (bx, bz) belongs to another non-adjacent leg of the road
-     * (e.g., a switchback bend or multi-waypoint intersection) so this station must not overwrite it.
+     * Returns true if column (bx, bz) belongs to another non-adjacent leg of the road at a similar elevation
+     * (e.g., a switchback bend or multi-waypoint intersection) so this station must not overwrite its deck blocks.
      */
     private fun isOwnedByAnotherLeg(
         stations: List<RouteStation>,
@@ -96,18 +116,117 @@ class BlockBuilder(
         val px = bx + 0.5
         val pz = bz + 0.5
         val rSq = radius * radius
-        val curDistSq = (px - stations[curIdx].x).let { it * it } + (pz - stations[curIdx].z).let { it * it }
-        for (ox in -1..1) {
-            for (oz in -1..1) {
+        val cur = stations[curIdx]
+        val curDistSq = (px - cur.x).let { it * it } + (pz - cur.z).let { it * it }
+        for (ox in -2..2) {
+            for (oz in -2..2) {
                 val key = ((cx + ox).toLong() shl 32) or ((cz + oz).toLong() and 0xFFFFFFFFL)
                 val list = stationBuckets[key] ?: continue
                 for (k in list) {
                     if (abs(k - curIdx) <= 8) continue
                     val s = stations[k]
+                    if (abs(s.roadY - cur.roadY) > 6) continue
                     val dx = px - s.x
                     val dz = pz - s.z
                     val dSq = dx * dx + dz * dz
                     if (dSq <= rSq && dSq < curDistSq) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns the lowest roadY of any distinct overpass leg (>= 7 blocks above curY) directly over (bx, bz),
+     * or null if none, so lower cuts/roads never carve through upper switchbacks/viaducts.
+     */
+    private fun overpassDeckAbove(stations: List<RouteStation>, curIdx: Int, bx: Int, bz: Int, curY: Int, halfW: Double): Int? {
+        ensureSpatialIndex(stations)
+        val cx = bx shr 3
+        val cz = bz shr 3
+        val px = bx + 0.5
+        val pz = bz + 0.5
+        val rSq = halfW * halfW
+        var lowestAbove: Int? = null
+        for (ox in -2..2) {
+            for (oz in -2..2) {
+                val key = ((cx + ox).toLong() shl 32) or ((cz + oz).toLong() and 0xFFFFFFFFL)
+                val list = stationBuckets[key] ?: continue
+                for (k in list) {
+                    if (abs(k - curIdx) <= 8) continue
+                    val s = stations[k]
+                    if (s.roadY < curY + 7) continue
+                    val next = stations.getOrNull(k + 1) ?: s
+                    val (dSq, _) = distToSegmentSq(px, pz, s.x, s.z, next.x, next.z)
+                    if (dSq <= rSq) {
+                        if (lowestAbove == null || s.roadY < lowestAbove) lowestAbove = s.roadY
+                    }
+                }
+            }
+        }
+        return lowestAbove
+    }
+
+    /**
+     * Returns true if (bx, wy, bz) sits inside the hollow bore of any TUNNEL segment (for curve & portal safety).
+     */
+    private fun isInsideAnyTunnelBore(stations: List<RouteStation>, bx: Int, wy: Int, bz: Int): Boolean {
+        ensureSpatialIndex(stations)
+        val cx = bx shr 3
+        val cz = bz shr 3
+        val px = bx + 0.5
+        val pz = bz + 0.5
+        val innerHalfW = cfg.effectiveTunnelWidth() / 2.0
+        val innerH = cfg.effectiveTunnelHeight()
+        val maxSearchSq = (innerHalfW + 0.6) * (innerHalfW + 0.6)
+        for (ox in -2..2) {
+            for (oz in -2..2) {
+                val key = ((cx + ox).toLong() shl 32) or ((cz + oz).toLong() and 0xFFFFFFFFL)
+                val list = stationBuckets[key] ?: continue
+                for (k in list) {
+                    val s0 = stations[k]
+                    val s1 = stations.getOrNull(k + 1) ?: s0
+                    if (s0.type != StationType.TUNNEL && s1.type != StationType.TUNNEL) continue
+                    val (dSq, t) = distToSegmentSq(px, pz, s0.x, s0.z, s1.x, s1.z)
+                    if (dSq > maxSearchSq) continue
+                    val absT = sqrt(dSq)
+                    val segRoadY = (s0.roadY + (s1.roadY - s0.roadY) * t).roundToInt()
+                    val dy = wy - segRoadY
+                    if (isInsideTunnelSection(absT, dy, innerHalfW, innerH)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns true if (bx, wy, bz) is inside the drivable clearance envelope of ANY road segment.
+     */
+    private fun isInsideAnyRoadClearance(
+        stations: List<RouteStation>,
+        bx: Int,
+        wy: Int,
+        bz: Int,
+        halfW: Double,
+        headroom: Int
+    ): Boolean {
+        ensureSpatialIndex(stations)
+        val cx = bx shr 3
+        val cz = bz shr 3
+        val px = bx + 0.5
+        val pz = bz + 0.5
+        val rSq = halfW * halfW
+        for (ox in -2..2) {
+            for (oz in -2..2) {
+                val key = ((cx + ox).toLong() shl 32) or ((cz + oz).toLong() and 0xFFFFFFFFL)
+                val list = stationBuckets[key] ?: continue
+                for (k in list) {
+                    val s0 = stations[k]
+                    val s1 = stations.getOrNull(k + 1) ?: s0
+                    val (dSq, t) = distToSegmentSq(px, pz, s0.x, s0.z, s1.x, s1.z)
+                    if (dSq > rSq) continue
+                    val segRoadY = (s0.roadY + (s1.roadY - s0.roadY) * t).roundToInt()
+                    if (wy in (segRoadY + 1)..(segRoadY + headroom)) return true
                 }
             }
         }
@@ -300,7 +419,9 @@ class BlockBuilder(
             for (side in intArrayOf(-1, 1)) {
                 val gx = (st.x + st.px * railEdgeOff * side).roundToInt()
                 val gz = (st.z + st.pz * railEdgeOff * side).roundToInt()
-                if (!isInsideAnyRoadDeck(stations, index, gx, gz, roadHalfW + 0.45) &&
+                if (!isInsideAnyRoadDeck(stations, index, gx, gz, roadHalfW + 0.75) &&
+                    !isInsideAnyRoadClearance(stations, gx, st.roadY + 1, gz, roadHalfW + 0.55, 5) &&
+                    !isInsideAnyTunnelBore(stations, gx, st.roadY + 1, gz) &&
                     countOrthogonalGuardrails(gx, st.roadY + 1, gz) < 2
                 ) {
                     if (st.type != StationType.VIADUCT) {
@@ -345,15 +466,17 @@ class BlockBuilder(
         val pz = bz + 0.5
         val safeR = max(0.5, roadHalfW)
         val safeRSq = safeR * safeR
-        for (ox in -1..1) {
-            for (oz in -1..1) {
+        val curY = stations.getOrNull(centerIdx)?.roadY ?: 0
+        for (ox in -2..2) {
+            for (oz in -2..2) {
                 val key = ((cx + ox).toLong() shl 32) or ((cz + oz).toLong() and 0xFFFFFFFFL)
                 val list = stationBuckets[key] ?: continue
                 for (k in list) {
-                    val s = stations[k]
-                    val dx = px - s.x
-                    val dz = pz - s.z
-                    if (dx * dx + dz * dz <= safeRSq) return true
+                    val s0 = stations[k]
+                    if (centerIdx in stations.indices && abs(s0.roadY - curY) > 6) continue
+                    val s1 = stations.getOrNull(k + 1) ?: s0
+                    val (dSq, _) = distToSegmentSq(px, pz, s0.x, s0.z, s1.x, s1.z)
+                    if (dSq <= safeRSq) return true
                 }
             }
         }
@@ -372,10 +495,12 @@ class BlockBuilder(
 
         // Sweep tree canopies + snow-on-leaves + vines well beyond the roadbed so no floating crowns or curb foliage remain
         val canopyHalfW = clearHalfW + 3.5
-        forEachOffsetPoint(st, canopyHalfW, 0.5) { bx, bz, _ ->
-            if (isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.25)) return@forEachOffsetPoint
+        forEachSweptPoint(prev, st, next, canopyHalfW, 0.45) { bx, bz, _, _ ->
+            if (isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.25)) return@forEachSweptPoint
             val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
-            for (wy in (st.roadY + 1)..(worldTopY + 3)) {
+            val ovY = overpassDeckAbove(stations, index, bx, bz, st.roadY, roadHalfW + 1.25)
+            val capY = if (ovY != null) min(worldTopY + 3, ovY - 2) else (worldTopY + 3)
+            for (wy in (st.roadY + 1)..capY) {
                 mPos.set(bx, wy, bz)
                 val s = level.getBlockState(mPos)
                 if (ChunkStreamer.isTreeOrFoliage(s) || (s.`is`(Blocks.SNOW) && wy > st.roadY + 1)) {
@@ -388,40 +513,44 @@ class BlockBuilder(
             }
         }
 
-        forEachOffsetPoint(st, clearHalfW, 0.35) { bx, bz, _ ->
-            if (isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.25)) return@forEachOffsetPoint
-
-            val perpDist = abs(((bx + 0.5) - st.x) * st.px + ((bz + 0.5) - st.z) * st.pz)
-            val isOnRoad = perpDist <= roadHalfW + 0.05
+        forEachSweptPoint(prev, st, next, clearHalfW, 0.30) { bx, bz, segPerp, _ ->
+            val otherLeg = isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.15)
+            val isOnRoad = segPerp <= roadHalfW + 0.08
             val colKey = (bx.toLong() shl 32) or (bz.toLong() and 0xFFFFFFFFL)
             val distSqToSt = ((bx + 0.5) - st.x).let { it * it } + ((bz + 0.5) - st.z).let { it * it }
 
-            // Check Voronoi ownership among nearby stations so adjacent half-slabs/stripes/shoulders never fight each other!
+            // ALWAYS clear headroom along the swept road corridor (never skip clearing because of prevOwnerDist on sharp bends/portals!)
+            val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
+            val rawClearTop = if (immediatelyAtPortal && segPerp <= cfg.effectiveTunnelWidth() / 2.0 + 0.35) {
+                st.roadY + cfg.effectiveTunnelHeight()
+            } else {
+                max(st.roadY + minClearHeight, worldTopY + 3)
+            }
+            val ovY = overpassDeckAbove(stations, index, bx, bz, st.roadY, roadHalfW + 1.25)
+            val clearTopY = if (ovY != null) min(rawClearTop, ovY - 2) else rawClearTop
+            if (isOnRoad || !otherLeg) {
+                for (wy in (st.roadY + 1)..clearTopY) {
+                    setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
+                }
+            }
+
+            if (otherLeg) return@forEachSweptPoint
+
+            // Voronoi ownership ONLY arbitrates placing deck/shoulder blocks at st.roadY so adjacent slabs/stripes stay crisp
             val prevOwnerDist = deckOwnerDist[colKey]
             val ownsCol = prevOwnerDist == null || distSqToSt <= prevOwnerDist + 0.02
-            if (prevOwnerDist != null && (!isOnRoad || !ownsCol)) return@forEachOffsetPoint
+            if (prevOwnerDist != null && (!isOnRoad || !ownsCol)) return@forEachSweptPoint
             if (isOnRoad) {
                 deckOwnerDist[colKey] = distSqToSt
             }
 
-            val worldTopY = level.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz)
-            // Only preserve portal arch roof strictly inside the road width right next to the tunnel mouth!
-            val clearTopY = if (immediatelyAtPortal && perpDist <= roadHalfW + 0.35) {
-                st.roadY + cfg.effectiveTunnelHeight() + 1
-            } else {
-                max(st.roadY + minClearHeight, worldTopY + 3)
-            }
-            for (wy in (st.roadY + 1)..clearTopY) {
-                setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
-            }
-
             if (isOnRoad) {
                 if (st.isHalfSlab) {
-                    val slabBlock = if (perpDist >= roadHalfW - 0.45) palette.curb else palette.slopeSlab
+                    val slabBlock = if (segPerp >= roadHalfW - 0.45) palette.curb else palette.slopeSlab
                     setBlockSafe(bx, st.roadY, bz, slabBlock)
                     setBlockSafe(bx, st.roadY - 1, bz, palette.subBase)
                 } else {
-                    val deckBlock = pickDeckBlock(perpDist, roadHalfW, st.arcLength)
+                    val deckBlock = pickDeckBlock(segPerp, roadHalfW, st.arcLength)
                     setBlockSafe(bx, st.roadY, bz, deckBlock)
                 }
                 val startDepth = if (st.isHalfSlab) 2 else 1
@@ -590,10 +719,18 @@ class BlockBuilder(
                     if (col.groundY < targetY) {
                         for (y in (col.groundY + 1)..targetY) {
                             mPos.set(bx, y, bz)
-                            if (isProtectedRoadBlock(level.getBlockState(mPos))) break
+                            if (isProtectedRoadBlock(level.getBlockState(mPos)) ||
+                                isInsideAnyTunnelBore(stations, bx, y, bz) ||
+                                isInsideAnyRoadClearance(stations, bx, y, bz, roadHalfW + 0.65, 5)
+                            ) {
+                                break
+                            }
                             setBlockSafe(bx, y, bz, if (y == targetY) naturalTop else naturalSub)
                         }
-                        if (col.hasSnowCover && naturalTop.`is`(Blocks.GRASS_BLOCK)) {
+                        if (col.hasSnowCover && naturalTop.`is`(Blocks.GRASS_BLOCK) &&
+                            !isInsideAnyTunnelBore(stations, bx, targetY + 1, bz) &&
+                            !isInsideAnyRoadClearance(stations, bx, targetY + 1, bz, roadHalfW + 0.65, 5)
+                        ) {
                             setBlockSafe(bx, targetY + 1, bz, Blocks.SNOW.defaultBlockState())
                         }
                     } else if (col.groundY > targetY) {
@@ -604,9 +741,15 @@ class BlockBuilder(
                             if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
                             setBlockSafe(bx, y, bz, Blocks.AIR.defaultBlockState())
                         }
-                        setBlockSafe(bx, targetY, bz, naturalTop)
-                        if (col.hasSnowCover && naturalTop.`is`(Blocks.GRASS_BLOCK)) {
-                            setBlockSafe(bx, targetY + 1, bz, Blocks.SNOW.defaultBlockState())
+                        if (!isInsideAnyTunnelBore(stations, bx, targetY, bz) &&
+                            !isInsideAnyRoadClearance(stations, bx, targetY, bz, roadHalfW + 0.65, 5)
+                        ) {
+                            setBlockSafe(bx, targetY, bz, naturalTop)
+                            if (col.hasSnowCover && naturalTop.`is`(Blocks.GRASS_BLOCK) &&
+                                !isInsideAnyRoadClearance(stations, bx, targetY + 1, bz, roadHalfW + 0.65, 5)
+                            ) {
+                                setBlockSafe(bx, targetY + 1, bz, Blocks.SNOW.defaultBlockState())
+                            }
                         }
                     } else if (curStepD <= 3.5) {
                         // Even when groundY == targetY, clear overhanging vines, leaves, or cliff shelves directly above!
@@ -633,11 +776,12 @@ class BlockBuilder(
      * disturbed corridor so the finished highway/railbed sits inside naturally flowing earth terrain.
      * Returns true once all healing passes are complete.
      */
-    fun healLandscapeStep(budgetCols: Int = 96): Boolean {
+    fun healLandscapeStep(stations: List<RouteStation>, budgetCols: Int = 96): Boolean {
         if (!cfg.terrainBlending || blendedColumns.isEmpty()) return true
         val list = healList ?: blendedColumns.values.toList().also { healList = it }
         if (healPass >= 2) return true
 
+        val roadHalfW = cfg.roadWidth / 2.0
         var done = 0
         while (healCursor < list.size && done < budgetCols) {
             val meta = list[healCursor]
@@ -682,10 +826,18 @@ class BlockBuilder(
                 if (relaxedY > col.groundY) {
                     for (y in (col.groundY + 1)..relaxedY) {
                         mPos.set(meta.x, y, meta.z)
-                        if (isProtectedRoadBlock(level.getBlockState(mPos))) break
+                        if (isProtectedRoadBlock(level.getBlockState(mPos)) ||
+                            isInsideAnyTunnelBore(stations, meta.x, y, meta.z) ||
+                            isInsideAnyRoadClearance(stations, meta.x, y, meta.z, roadHalfW + 0.65, 5)
+                        ) {
+                            break
+                        }
                         setBlockSafe(meta.x, y, meta.z, if (y == relaxedY) meta.naturalTop else meta.naturalSub)
                     }
-                    if (meta.hasSnowCover && meta.naturalTop.`is`(Blocks.GRASS_BLOCK)) {
+                    if (meta.hasSnowCover && meta.naturalTop.`is`(Blocks.GRASS_BLOCK) &&
+                        !isInsideAnyTunnelBore(stations, meta.x, relaxedY + 1, meta.z) &&
+                        !isInsideAnyRoadClearance(stations, meta.x, relaxedY + 1, meta.z, roadHalfW + 0.65, 5)
+                    ) {
                         setBlockSafe(meta.x, relaxedY + 1, meta.z, Blocks.SNOW.defaultBlockState())
                     }
                 } else if (relaxedY < col.groundY) {
@@ -696,9 +848,15 @@ class BlockBuilder(
                         if (isProtectedRoadBlock(level.getBlockState(mPos))) continue
                         setBlockSafe(meta.x, y, meta.z, Blocks.AIR.defaultBlockState())
                     }
-                    setBlockSafe(meta.x, relaxedY, meta.z, meta.naturalTop)
-                    if (meta.hasSnowCover && meta.naturalTop.`is`(Blocks.GRASS_BLOCK)) {
-                        setBlockSafe(meta.x, relaxedY + 1, meta.z, Blocks.SNOW.defaultBlockState())
+                    if (!isInsideAnyTunnelBore(stations, meta.x, relaxedY, meta.z) &&
+                        !isInsideAnyRoadClearance(stations, meta.x, relaxedY, meta.z, roadHalfW + 0.65, 5)
+                    ) {
+                        setBlockSafe(meta.x, relaxedY, meta.z, meta.naturalTop)
+                        if (meta.hasSnowCover && meta.naturalTop.`is`(Blocks.GRASS_BLOCK) &&
+                            !isInsideAnyRoadClearance(stations, meta.x, relaxedY + 1, meta.z, roadHalfW + 0.65, 5)
+                        ) {
+                            setBlockSafe(meta.x, relaxedY + 1, meta.z, Blocks.SNOW.defaultBlockState())
+                        }
                     }
                 }
             }
@@ -721,32 +879,37 @@ class BlockBuilder(
     ) {
         val roadHalfW = cfg.roadWidth / 2.0
 
-        forEachOffsetPoint(st, outerHalfW + 0.15, 0.35) { bx, bz, t ->
-            if (isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.1)) return@forEachOffsetPoint
-            val absT = abs(t)
-            val perpDist = abs(((bx + 0.5) - st.x) * st.px + ((bz + 0.5) - st.z) * st.pz)
-            val isEdge = perpDist > roadHalfW + 0.05
+        forEachSweptPoint(prev, st, next, outerHalfW + 0.15, 0.30) { bx, bz, segPerp, _ ->
+            val otherLeg = isOwnedByAnotherLeg(stations, index, bx, bz, roadHalfW + 1.1)
+            val isEdge = segPerp > roadHalfW + 0.08
             val colKey = (bx.toLong() shl 32) or (bz.toLong() and 0xFFFFFFFFL)
             val distSqToSt = ((bx + 0.5) - st.x).let { it * it } + ((bz + 0.5) - st.z).let { it * it }
-            val prevOwnerDist = deckOwnerDist[colKey]
-            val ownsCol = prevOwnerDist == null || distSqToSt <= prevOwnerDist + 0.02
-            if (prevOwnerDist != null && (isEdge || !ownsCol)) return@forEachOffsetPoint
-            if (!isEdge) {
-                deckOwnerDist[colKey] = distSqToSt
-            }
 
             val clearH = 6
-            for (dy in 1..clearH) {
-                setBlockSafe(bx, st.roadY + dy, bz, Blocks.AIR.defaultBlockState())
+            val ovY = overpassDeckAbove(stations, index, bx, bz, st.roadY, roadHalfW + 1.25)
+            val maxClearDy = if (ovY != null) min(clearH, ovY - st.roadY - 2) else clearH
+            if (!isEdge || !otherLeg) {
+                for (dy in 1..maxClearDy) {
+                    setBlockSafe(bx, st.roadY + dy, bz, Blocks.AIR.defaultBlockState())
+                }
+            }
+
+            if (otherLeg) return@forEachSweptPoint
+
+            val prevOwnerDist = deckOwnerDist[colKey]
+            val ownsCol = prevOwnerDist == null || distSqToSt <= prevOwnerDist + 0.02
+            if (prevOwnerDist != null && (isEdge || !ownsCol)) return@forEachSweptPoint
+            if (!isEdge) {
+                deckOwnerDist[colKey] = distSqToSt
             }
 
             if (isEdge) {
                 setBlockSafe(bx, st.roadY, bz, palette.viaductGirder)
                 setBlockSafe(bx, st.roadY - 1, bz, palette.viaductGirder)
             } else {
-                setBlockSafe(bx, st.roadY, bz, pickDeckBlock(perpDist, roadHalfW, st.arcLength))
+                setBlockSafe(bx, st.roadY, bz, pickDeckBlock(segPerp, roadHalfW, st.arcLength))
                 setBlockSafe(bx, st.roadY - 1, bz, palette.viaductGirder)
-                if (absT <= max(1.0, roadHalfW - 1.5)) {
+                if (segPerp <= max(1.0, roadHalfW - 1.5)) {
                     setBlockSafe(bx, st.roadY - 2, bz, palette.viaductGirder)
                 }
             }
@@ -822,76 +985,80 @@ class BlockBuilder(
         val isLightStation = cfg.addTunnelLights && (index % cfg.tunnelLightInterval == 0)
         val wallLightDy = (innerH / 2).coerceIn(2, max(2, innerH - 1))
 
-        for (fwdStep in 0..1) {
-            val sx = st.x + st.tx * (fwdStep * 0.5)
-            val sz = st.z + st.tz * (fwdStep * 0.5)
+        forEachSweptPoint(prev, st, next, shellHalfW, 0.30) { bx, bz, segPerp, segRoadY ->
+            val colKey = (bx.toLong() shl 32) or (bz.toLong() and 0xFFFFFFFFL)
+            tunnelProtectedCols.add(colKey)
+            val distSqToSt = ((bx + 0.5) - st.x).let { it * it } + ((bz + 0.5) - st.z).let { it * it }
+            val prevDist = deckOwnerDist[colKey]
+            val ownsDeck = prevDist == null || distSqToSt <= prevDist + 0.02
+            if (prevDist == null || distSqToSt < prevDist) {
+                deckOwnerDist[colKey] = distSqToSt
+            }
 
-            var t = -shellHalfW
-            while (t <= shellHalfW + 0.01) {
-                val bx = (sx + st.px * t).roundToInt()
-                val bz = (sz + st.pz * t).roundToInt()
-                val absT = abs(((bx + 0.5) - sx) * st.px + ((bz + 0.5) - sz) * st.pz)
-                val colKey = (bx.toLong() shl 32) or (bz.toLong() and 0xFFFFFFFFL)
-                tunnelProtectedCols.add(colKey)
-                val distSqToSt = ((bx + 0.5) - st.x).let { it * it } + ((bz + 0.5) - st.z).let { it * it }
-                val prevDist = deckOwnerDist[colKey]
-                if (prevDist == null || distSqToSt < prevDist) {
-                    deckOwnerDist[colKey] = distSqToSt
-                }
+            for (dy in -1..(innerH + 1)) {
+                val wy = segRoadY + dy
+                val inside = isInsideTunnelSection(segPerp, dy, innerHalfW, innerH)
+                val shell = !inside && (
+                    isInsideTunnelSection(segPerp, dy, shellHalfW, innerH + 1) ||
+                        isInsideTunnelSection(segPerp, max(1, dy - 1), shellHalfW, innerH + 1)
+                    )
 
-                for (dy in -1..(innerH + 1)) {
-                    val wy = st.roadY + dy
-                    val inside = isInsideTunnelSection(absT, dy, innerHalfW, innerH)
-                    val shell = !inside && (
-                        isInsideTunnelSection(absT, dy, shellHalfW, innerH + 1) ||
-                            isInsideTunnelSection(absT, max(1, dy - 1), shellHalfW, innerH + 1)
-                        )
-
-                    if (dy == -1) {
-                        if (absT <= shellHalfW) {
-                            setBlockSafe(bx, wy, bz, palette.subBase)
+                if (dy == -1) {
+                    if (segPerp <= shellHalfW && !isInsideAnyTunnelBore(stations, bx, wy, bz) &&
+                        !isInsideAnyRoadClearance(stations, bx, wy, bz, roadHalfW + 0.25, 4)
+                    ) {
+                        setBlockSafe(bx, wy, bz, palette.subBase)
+                    }
+                } else if (dy == 0) {
+                    if (segPerp <= roadHalfW + 0.08) {
+                        if (ownsDeck && !isInsideAnyTunnelBore(stations, bx, wy, bz)) {
+                            setBlockSafe(bx, wy, bz, pickDeckBlock(segPerp, roadHalfW, st.arcLength))
                         }
-                    } else if (dy == 0) {
-                        if (absT <= roadHalfW + 0.05) {
-                            val perpDist = abs(((bx + 0.5) - st.x) * st.px + ((bz + 0.5) - st.z) * st.pz)
-                            setBlockSafe(bx, wy, bz, pickDeckBlock(perpDist, roadHalfW, st.arcLength))
-                        } else if (absT <= innerHalfW + 0.05) {
+                    } else if (segPerp <= innerHalfW + 0.08) {
+                        if (ownsDeck && !isInsideAnyTunnelBore(stations, bx, wy, bz)) {
                             setBlockSafe(bx, wy, bz, palette.shoulder)
-                        } else if (placeWalls && absT <= shellHalfW) {
+                        }
+                    } else if (placeWalls && segPerp <= shellHalfW) {
+                        if (!isInsideAnyTunnelBore(stations, bx, wy, bz) &&
+                            !isInsideAnyRoadClearance(stations, bx, wy, bz, roadHalfW + 0.35, 5)
+                        ) {
                             setBlockSafe(bx, wy, bz, palette.tunnelWall)
                         }
-                    } else if (inside) {
-                        val isCeilingLight = isLightStation && dy == innerH && absT <= 0.75
-                        if (isCeilingLight) {
-                            setBlockSafe(bx, wy, bz, palette.tunnelLight)
-                        } else {
-                            setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
-                        }
-                    } else if (shell) {
-                        val isSkylight = isUnderwater && dy >= innerH && absT <= 1.2
-                        val isCrownShellLight = isLightStation && dy >= innerH && absT <= 0.85
-                        val isSideWallLight = isLightStation && dy == wallLightDy && absT >= innerHalfW - 0.1
-                        when {
-                            isCrownShellLight || isSideWallLight -> setBlockSafe(bx, wy, bz, palette.tunnelLight)
-                            isSkylight -> setBlockSafe(bx, wy, bz, Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState())
-                            placeWalls -> setBlockSafe(
-                                bx,
-                                wy,
-                                bz,
-                                if (isPortal) palette.viaductGirder else palette.tunnelWall
-                            )
-                        }
-                        // Prevent sand/gravel collapse right above tunnel crown
-                        if (dy >= innerH) {
-                            mPos.set(bx, wy + 1, bz)
-                            val above = level.getBlockState(mPos)
-                            if (above.`is`(Blocks.SAND) || above.`is`(Blocks.RED_SAND) || above.`is`(Blocks.GRAVEL)) {
-                                setBlockSafe(bx, wy + 1, bz, palette.tunnelWall)
-                            }
+                    }
+                } else if (inside) {
+                    setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
+                } else if (shell) {
+                    // Never build tunnel walls/ceiling inside ANY adjacent station's bore or road clearance (prevents curved/portal blockages!)
+                    if (isInsideAnyTunnelBore(stations, bx, wy, bz) ||
+                        isInsideAnyRoadClearance(stations, bx, wy, bz, roadHalfW + 0.35, 5)
+                    ) {
+                        setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
+                        continue
+                    }
+                    val isSkylight = isUnderwater && dy >= innerH && segPerp <= 1.2
+                    val isCrownShellLight = isLightStation && dy >= innerH && segPerp <= 0.85
+                    val isSideWallLight = isLightStation && dy == wallLightDy && segPerp >= innerHalfW - 0.1
+                    when {
+                        isCrownShellLight || isSideWallLight -> setBlockSafe(bx, wy, bz, palette.tunnelLight)
+                        isSkylight -> setBlockSafe(bx, wy, bz, Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState())
+                        placeWalls -> setBlockSafe(
+                            bx,
+                            wy,
+                            bz,
+                            if (isPortal) palette.viaductGirder else palette.tunnelWall
+                        )
+                    }
+                    // Prevent sand/gravel collapse right above tunnel crown
+                    if (dy >= innerH) {
+                        mPos.set(bx, wy + 1, bz)
+                        val above = level.getBlockState(mPos)
+                        if ((above.`is`(Blocks.SAND) || above.`is`(Blocks.RED_SAND) || above.`is`(Blocks.GRAVEL)) &&
+                            !isInsideAnyTunnelBore(stations, bx, wy + 1, bz)
+                        ) {
+                            setBlockSafe(bx, wy + 1, bz, palette.tunnelWall)
                         }
                     }
                 }
-                t += 0.35
             }
         }
 
@@ -899,7 +1066,11 @@ class BlockBuilder(
             for (side in intArrayOf(-1, 1)) {
                 val lx = (st.x + st.px * (innerHalfW + 0.6) * side).roundToInt()
                 val lz = (st.z + st.pz * (innerHalfW + 0.6) * side).roundToInt()
-                setBlockSafe(lx, st.roadY + 3, lz, palette.tunnelLight)
+                if (!isInsideAnyTunnelBore(stations, lx, st.roadY + 3, lz) &&
+                    !isInsideAnyRoadClearance(stations, lx, st.roadY + 3, lz, roadHalfW + 0.35, 5)
+                ) {
+                    setBlockSafe(lx, st.roadY + 3, lz, palette.tunnelLight)
+                }
             }
         }
     }
@@ -1000,8 +1171,13 @@ class BlockBuilder(
         val postOff = edgeOffset * sideSign
         val lx = (st.x + st.px * postOff).roundToInt()
         val lz = (st.z + st.pz * postOff).roundToInt()
-        if (isInsideAnyRoadDeck(stations, index, lx, lz, cfg.roadWidth / 2.0 + 0.35)) return
+        val roadFloorY = if (st.isHalfSlab) st.roadY - 1 else st.roadY
+        val baseY = if (isViaduct) roadFloorY + 2 else roadFloorY + 1
+
+        if (isInsideAnyRoadDeck(stations, index, lx, lz, cfg.roadWidth / 2.0 + 0.65)) return
+        if (isInsideAnyRoadClearance(stations, lx, baseY, lz, cfg.roadWidth / 2.0 + 0.55, 5)) return
         if (isInsideAnyTunnelFootprint(stations, lx, lz)) return
+        if (isInsideAnyTunnelBore(stations, lx, baseY, lz)) return
 
         // Always pick a strictly 4-connected cardinal neighbor inward toward road center so arm NEVER overlaps or floats!
         val dirX = -st.px * sideSign
@@ -1016,8 +1192,6 @@ class BlockBuilder(
             az = lz + if (dirZ >= 0.0) 1 else -1
         }
 
-        val roadFloorY = if (st.isHalfSlab) st.roadY - 1 else st.roadY
-
         if (!isViaduct) {
             for (d in 1..4) {
                 mPos.set(lx, roadFloorY - d, lz)
@@ -1029,7 +1203,6 @@ class BlockBuilder(
             setBlockSafe(lx, roadFloorY + 1, lz, palette.lampBase)
         }
 
-        val baseY = if (isViaduct) roadFloorY + 2 else roadFloorY + 1
         setBlockSafe(lx, baseY, lz, palette.lampBase)
         setBlockSafe(lx, baseY + 1, lz, palette.lampPost)
         setBlockSafe(lx, baseY + 2, lz, palette.lampPost)
@@ -1039,6 +1212,104 @@ class BlockBuilder(
         setBlockSafe(lx, baseY + 4, lz, palette.lampBase)
         setBlockSafe(ax, baseY + 4, az, palette.lampArm)
         setBlockSafe(ax, baseY + 3, az, palette.lampHead)
+    }
+
+    /**
+     * Sweeps cross-sections smoothly across prev->st and st->next so sharp turns and tunnel bends
+     * never leave uncarved pie-wedge rock ribs along the outer radius.
+     */
+    private inline fun forEachSweptPoint(
+        prev: RouteStation?,
+        st: RouteStation,
+        next: RouteStation?,
+        halfW: Double,
+        step: Double,
+        action: (bx: Int, bz: Int, segPerp: Double, segRoadY: Int) -> Unit
+    ) {
+        val seen = HashSet<Long>(64)
+
+        fun sweepSeg(a: RouteStation, b: RouteStation, uStart: Double, uEnd: Double, steps: Int) {
+            for (i in 0..steps) {
+                val u = uStart + (uEnd - uStart) * (i.toDouble() / steps.toDouble())
+                val sx = a.x + (b.x - a.x) * u
+                val sz = a.z + (b.z - a.z) * u
+                var px = a.px + (b.px - a.px) * u
+                var pz = a.pz + (b.pz - a.pz) * u
+                val pLen = hypot(px, pz).coerceAtLeast(1e-5)
+                px /= pLen
+                pz /= pLen
+                val sy = (a.roadY + (b.roadY - a.roadY) * u).roundToInt()
+
+                var t = -halfW
+                while (t <= halfW + 0.01) {
+                    val bx = (sx + px * t).roundToInt()
+                    val bz = (sz + pz * t).roundToInt()
+                    val key = (bx.toLong() shl 32) or (bz.toLong() and 0xFFFFFFFFL)
+                    if (seen.add(key)) {
+                        val (dSq, segU) = distToSegmentSq(bx + 0.5, bz + 0.5, a.x, a.z, b.x, b.z)
+                        val segY = (a.roadY + (b.roadY - a.roadY) * segU).roundToInt()
+                        action(bx, bz, sqrt(dSq), segY)
+                    }
+                    t += step
+                }
+            }
+        }
+
+        if (prev != null) {
+            sweepSeg(prev, st, 0.45, 1.0, 2)
+        } else {
+            sweepSeg(st, st, 0.0, 1.0, 1)
+        }
+        if (next != null) {
+            sweepSeg(st, next, 0.0, 0.55, 2)
+        }
+    }
+
+    /**
+     * Final End-to-End Corridor Passability Sweep:
+     * Runs after construction, decorations, and terrain healing to guarantee zero stray blocks,
+     * guardrails, tunnel walls, or healed earth ever intrude into the drivable road/tunnel envelope.
+     */
+    fun carveCorridorClearanceStep(stations: List<RouteStation>, budgetStations: Int = 40): Boolean {
+        if (clearCursor >= stations.size) return true
+        val roadHalfW = cfg.roadWidth / 2.0
+        val innerHalfW = cfg.effectiveTunnelWidth() / 2.0
+        val innerH = cfg.effectiveTunnelHeight()
+
+        var done = 0
+        while (clearCursor < stations.size && done < budgetStations) {
+            val idx = clearCursor
+            clearCursor++
+            done++
+
+            val st = stations[idx]
+            val prev = stations.getOrNull(idx - 1)
+            val next = stations.getOrNull(idx + 1)
+            streamer.ensureAreaLoaded(floor(st.x).toInt(), floor(st.z).toInt(), 4)
+
+            val sweepHalfW = if (st.type == StationType.TUNNEL) innerHalfW + 0.25 else roadHalfW + 0.15
+            forEachSweptPoint(prev, st, next, sweepHalfW, 0.30) { bx, bz, segPerp, segRoadY ->
+                val isTunnel = st.type == StationType.TUNNEL || prev?.type == StationType.TUNNEL || next?.type == StationType.TUNNEL
+                val maxDy = if (isTunnel) innerH else 4
+                for (dy in 1..maxDy) {
+                    val wy = segRoadY + dy
+                    val shouldClear = if (st.type == StationType.TUNNEL) {
+                        isInsideTunnelSection(segPerp, dy, innerHalfW, innerH)
+                    } else {
+                        segPerp <= roadHalfW + 0.12
+                    }
+                    if (!shouldClear) continue
+
+                    mPos.set(bx, wy, bz)
+                    val cur = level.getBlockState(mPos)
+                    if (cur.isAir) continue
+                    // Never erase another distinct overpass deck sitting inside dy..maxDy, or water outside sealed tunnels
+                    if (!isTunnel && !cur.fluidState.isEmpty) continue
+                    setBlockSafe(bx, wy, bz, Blocks.AIR.defaultBlockState())
+                }
+            }
+        }
+        return clearCursor >= stations.size
     }
 
     private inline fun forEachOffsetPoint(

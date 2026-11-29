@@ -86,8 +86,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     override fun init() {
         super.init()
-        winW = min(680, width - 16).coerceAtLeast(min(360, width - 8))
-        winH = min(444, height - 14).coerceAtLeast(min(230, height - 8))
+        winW = min(660, width - 20).coerceAtLeast(min(360, width - 8))
+        winH = min(424, height - 18).coerceAtLeast(min(260, height - 8))
         winX = (width - winW) / 2
         winY = (height - winH) / 2
 
@@ -195,45 +195,49 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         clipBottom = height
         searchBoxInViewport = false
 
-        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 20, 5)
-        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 20, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 20, M3Theme.withAlpha(t.outlineVariant, 180), 0.9f)
+        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
+        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
+        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180), 0.9f)
 
-        val compactH = winH < 270
-        val barH = if (compactH) 38 else 44
-        val footerH = if (compactH) 42 else 48
-        val railW = if (winW < 440) 66 else 84
-        val showSideCard = winW >= 540
-        val sideCardW = if (showSideCard) 186 else 0
+        val barH = 40
+        val footerH = 44
+        val railW = (winW * 0.13f).roundToInt().coerceIn(70, 84)
+        val showSideCard = winW >= 580
+        val sideCardW = if (showSideCard) 172 else 0
 
-        // Top App Bar
-        M3Draw.fillRoundedRect(g, winX + 1, winY + 1, winW - 2, barH - 1, 19, t.surfaceLow)
-        g.fill(winX + 1, winY + barH - 1, winX + winW - 1, winY + barH, M3Theme.withAlpha(t.outlineVariant, 140))
+        // Top App Bar (clean single-line title + compact target biome chip + close)
+        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, t.primary)
 
-        M3Draw.fillCircleF(g, winX + 20f, winY + barH * 0.5f, 6f, t.primary)
-        val closeX = winX + winW - 34
-        val closeY = winY + (barH - 22) / 2
-        val hoverClose = mouseX in closeX..(closeX + 22) && mouseY in closeY..(closeY + 22)
-        M3Draw.fillRoundedRect(g, closeX, closeY, 22, 22, 11, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
-        g.drawString(font, "×", closeX + 8, closeY + 7, t.onSurfaceVariant, false)
-        registerClick(closeX, closeY, 22, 22, clipped = false) { onClose() }
-
-        val titleTxt = I18n.get("terrapaver.island.gui.title")
-        val titleX = winX + 34
-        g.drawString(font, titleTxt, titleX, winY + (barH - 8) / 2, t.onSurface, false)
-        if (winW >= 460) {
-            val subX = titleX + font.width(titleTxt) + 12
-            val maxSubW = (closeX - 10) - subX
-            if (maxSubW > 40) {
-                g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.island.gui.subtitle"), maxSubW), subX, winY + (barH - 8) / 2, t.onSurfaceVariant, false)
-            }
+        val closeSize = 24
+        val closeX = winX + winW - closeSize - 12
+        val closeY = winY + (barH - closeSize) / 2
+        val hoverClose = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
+        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
+        g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
+        registerClick(closeX, closeY, closeSize, closeSize, clipped = false) {
+            save()
+            onClose()
         }
 
+        val activeBiomeLabel = when (cfg.biomeMode) {
+            SkyBiomeMode.FOLLOW_WORLD, SkyBiomeMode.RANDOM_BIOME -> I18n.get(cfg.biomeMode.key)
+            SkyBiomeMode.SELECTED -> formatBiomeName(cfg.targetBiome)
+        }
+        val badgeText = M3Draw.fitText(font, activeBiomeLabel, 140)
+        val badgeW = font.width(badgeText) + 18
+        val badgeX = closeX - badgeW - 8
+        M3Draw.fillRoundedRect(g, badgeX, winY + (barH - 20) / 2, badgeW, 20, 10, t.secondaryContainer)
+        g.drawString(font, badgeText, badgeX + 9, winY + (barH - 8) / 2, t.onSecondaryContainer, false)
+
+        val titleTxt = I18n.get("terrapaver.island.gui.title")
+        val titleX = winX + 32
+        g.drawString(font, M3Draw.fitText(font, titleTxt, badgeX - titleX - 10), titleX, winY + (barH - 8) / 2, t.onSurface, false)
+
         // Left Navigation Rail
-        val railX = winX + 8
-        val railY = winY + barH + 8
-        val railH = winH - barH - footerH - 16
-        M3Draw.fillRoundedRect(g, railX, railY, railW - 10, railH, 16, t.surfaceLow)
+        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
+        val railX = winX + 6
+        val railY = winY + barH + 10
 
         val tabs = listOf(
             "terrapaver.island.tab.shape",
@@ -241,37 +245,37 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             "terrapaver.island.tab.features",
             "terrapaver.island.tab.placement"
         )
-        val tabH = if (compactH) 28 else 34
+        val tabH = 34
+        val pillW = railW - 14
         tabs.forEachIndexed { idx, key ->
-            val ty = railY + 8 + idx * (tabH + 6)
+            val ty = railY + idx * (tabH + 5)
             val active = activeTab == idx
-            val pillX = railX + 4
-            val pillW = railW - 18
-            val hovered = mouseX in pillX..(pillX + pillW) && mouseY in ty..(ty + tabH)
+            val hovered = mouseX in railX..(railX + pillW) && mouseY in ty..(ty + tabH)
             val bg = when {
-                active -> t.secondaryContainer
-                hovered -> t.surfaceHigh
+                active -> t.primaryContainer
+                hovered -> t.surfaceContainer
                 else -> 0
             }
-            if (bg != 0) M3Draw.fillRoundedRect(g, pillX, ty, pillW, tabH, 12, bg)
-            val label = M3Draw.fitText(font, I18n.get(key), pillW - 8)
+            if (bg != 0) M3Draw.fillRoundedRect(g, railX, ty, pillW, tabH, 10, bg)
+            if (active) M3Draw.fillRoundedRect(g, railX + 2, ty + 8, 3, tabH - 16, 2, t.primary)
+            val label = M3Draw.fitText(font, I18n.get(key), pillW - 12)
             g.drawString(
                 font,
                 label,
-                pillX + (pillW - font.width(label)) / 2,
+                railX + (pillW - font.width(label)) / 2,
                 ty + (tabH - 8) / 2,
-                if (active) t.onSecondaryContainer else t.onSurfaceVariant,
+                if (active) t.onPrimaryContainer else t.onSurfaceVariant,
                 false
             )
-            registerClick(pillX, ty, pillW, tabH, clipped = false) {
+            registerClick(railX, ty, pillW, tabH, clipped = false) {
                 activeTab = idx
             }
         }
 
         // Main Scrollable Viewport
-        contentX = winX + railW + 6
+        contentX = winX + railW + 12
         contentY = winY + barH + 8
-        contentW = winW - railW - sideCardW - (if (showSideCard) 24 else 18)
+        contentW = winW - railW - sideCardW - (if (showSideCard) 28 else 22)
         contentH = winH - barH - footerH - 16
 
         val maxScroll = max(0, lastContentHeight - contentH)
@@ -285,10 +289,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
         val yStart = contentY - tabScroll[activeTab]
         val endY = when (activeTab) {
-            0 -> renderShapeTab(g, contentX, yStart, contentW - 6, mouseX, bodyMouseY)
-            1 -> renderBiomeTab(g, contentX, yStart, contentW - 6, mouseX, bodyMouseY, delta)
-            2 -> renderFeaturesTab(g, contentX, yStart, contentW - 6, mouseX, bodyMouseY)
-            else -> renderPlacementTab(g, contentX, yStart, contentW - 6, mouseX, bodyMouseY)
+            0 -> renderShapeTab(g, contentX, yStart, contentW - 8, mouseX, bodyMouseY)
+            1 -> renderBiomeTab(g, contentX, yStart, contentW - 8, mouseX, bodyMouseY, delta)
+            2 -> renderFeaturesTab(g, contentX, yStart, contentW - 8, mouseX, bodyMouseY)
+            else -> renderPlacementTab(g, contentX, yStart, contentW - 8, mouseX, bodyMouseY)
         }
         g.disableScissor()
         clipTop = 0
@@ -305,10 +309,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         val newMaxScroll = max(0, lastContentHeight - contentH)
         if (newMaxScroll > 0) {
             val trackX = contentX + contentW - 4
-            val thumbH = max(22, (contentH * contentH) / max(contentH + 1, lastContentHeight))
+            val thumbH = max(20, (contentH * contentH) / max(contentH + 1, lastContentHeight))
             val thumbY = contentY + ((contentH - thumbH) * (tabScroll[activeTab].toFloat() / max(1, newMaxScroll).toFloat())).roundToInt()
-            M3Draw.fillRoundedRect(g, trackX, contentY + 2, 3, contentH - 4, 2, t.surfaceHigh)
-            M3Draw.fillRoundedRect(g, trackX, thumbY, 3, thumbH, 2, M3Theme.withAlpha(t.outline, 170))
+            M3Draw.fillRoundedRect(g, trackX, contentY + 2, 4, contentH - 4, 2, t.surfaceHigh)
+            M3Draw.fillRoundedRect(g, trackX, thumbY, 4, thumbH, 2, t.primary)
         }
 
         // Right-side Live Overview Card
@@ -319,46 +323,39 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         // Bottom Footer Action Bar
         val fy = winY + winH - footerH
         g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
-        val btnY = fy + (footerH - 28) / 2
+        val btnY = fy + 9
 
         val resetLbl = I18n.get("terrapaver.action.reset")
-        val doneLbl = I18n.get("terrapaver.gui.done")
-        val doneW = (font.width(doneLbl) + 22).coerceIn(70, 96)
-        val resetW = (font.width(resetLbl) + 22).coerceIn(76, 112)
-        val doneX = winX + winW - doneW - 14
-        val resetX = doneX - resetW - 6
+        val resetW = (font.width(resetLbl) + 22).coerceIn(76, 120)
+        val resetX = winX + winW - resetW - 14
 
         var bx = winX + 14
         val maxLeftX = resetX - 8
-        val spawnW = min(98, max(72, maxLeftX - bx))
+        val spawnW = min(104, max(72, maxLeftX - bx))
         if (spawnW >= 64) {
-            drawButton(g, bx, btnY, spawnW, 28, I18n.get("terrapaver.island.btn.spawn"), ButtonStyle.FILLED, mouseX, mouseY) {
+            drawButton(g, bx, btnY, spawnW, 26, I18n.get("terrapaver.island.btn.spawn"), ButtonStyle.FILLED, mouseX, mouseY) {
                 spawnAbovePlayerNow()
             }
-            bx += spawnW + 6
+            bx += spawnW + 8
         }
 
-        if (ClientSkyIslandState.canUndo && bx + 66 <= maxLeftX) {
-            val undoW = min(78, maxLeftX - bx)
-            drawButton(g, bx, btnY, undoW, 28, I18n.get("terrapaver.island.btn.undo"), ButtonStyle.TONAL, mouseX, mouseY) {
+        if (ClientSkyIslandState.canUndo && bx + 68 <= maxLeftX) {
+            val undoW = min(84, maxLeftX - bx)
+            drawButton(g, bx, btnY, undoW, 26, I18n.get("terrapaver.island.btn.undo"), ButtonStyle.TONAL, mouseX, mouseY) {
                 TerraPaverNet.sendToServer(TerraPaverNet.C2SSkyIslandControl(TerraPaverNet.ISLAND_ACTION_UNDO))
             }
-            bx += undoW + 6
+            bx += undoW + 8
         }
 
-        if (ClientSkyIslandState.active && bx + 66 <= maxLeftX) {
-            val cancelW = min(78, maxLeftX - bx)
-            drawButton(g, bx, btnY, cancelW, 28, I18n.get("terrapaver.btn.cancel"), ButtonStyle.DANGER, mouseX, mouseY) {
+        if (ClientSkyIslandState.active && bx + 68 <= maxLeftX) {
+            val cancelW = min(84, maxLeftX - bx)
+            drawButton(g, bx, btnY, cancelW, 26, I18n.get("terrapaver.btn.cancel"), ButtonStyle.DANGER, mouseX, mouseY) {
                 TerraPaverNet.sendToServer(TerraPaverNet.C2SSkyIslandControl(TerraPaverNet.ISLAND_ACTION_CANCEL))
             }
         }
 
-        drawButton(g, resetX, btnY, resetW, 28, resetLbl, ButtonStyle.OUTLINED, mouseX, mouseY) {
+        drawButton(g, resetX, btnY, resetW, 26, resetLbl, ButtonStyle.OUTLINED, mouseX, mouseY) {
             resetDefaults()
-        }
-
-        drawButton(g, doneX, btnY, doneW, 28, doneLbl, ButtonStyle.TONAL, mouseX, mouseY) {
-            onClose()
         }
     }
 
@@ -708,8 +705,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private fun renderOverviewCard(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
         val t = theme()
-        M3Draw.fillRoundedRect(g, x, y, w, h, 16, t.surfaceLow)
-        M3Draw.strokeRoundedRect(g, x, y, w, h, 16, M3Theme.withAlpha(t.outlineVariant, 160), 0.9f)
+        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 12)
+        M3Draw.strokeRoundedRect(g, x, y, w, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
 
         val cx = x + 12
         val cw = w - 24
@@ -806,8 +803,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         body: (cx: Int, cy: Int, cw: Int) -> Unit
     ): Int {
         val t = theme()
-        M3Draw.fillRoundedRect(g, x + 2, y, w - 4, h, 14, t.surfaceLow)
-        M3Draw.strokeRoundedRect(g, x + 2, y, w - 4, h, 14, M3Theme.withAlpha(t.outlineVariant, 155), 0.9f)
+        M3Draw.drawCard(g, x + 2, y, w - 4, h, t, elevated = true, radius = 12)
+        M3Draw.strokeRoundedRect(g, x + 2, y, w - 4, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         body(x + 12, y + 9, w - 24)
         return y + h
     }

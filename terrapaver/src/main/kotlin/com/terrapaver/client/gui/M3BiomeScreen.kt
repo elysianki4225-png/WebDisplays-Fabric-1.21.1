@@ -81,17 +81,18 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
 
     private var clipTop = 0
     private var clipBottom = Int.MAX_VALUE
+    private var searchBoxInViewport = false
 
     override fun init() {
         super.init()
-        winW = min(680, width - 16).coerceAtLeast(min(360, width - 8))
-        winH = min(444, height - 14).coerceAtLeast(min(230, height - 8))
+        winW = min(660, width - 20).coerceAtLeast(min(360, width - 8))
+        winH = min(424, height - 18).coerceAtLeast(min(260, height - 8))
         winX = (width - winW) / 2
         winY = (height - winH) / 2
 
-        val barH = if (winH < 270) 38 else 46
-        val railW = if (winW < 440) 64 else 82
-        val sx = winX + railW + 26
+        val barH = 40
+        val railW = (winW * 0.13f).roundToInt().coerceIn(70, 84)
+        val sx = winX + railW + 24
         val sy = winY + barH + 18
         val sw = (winW - railW - 44 - 160).coerceAtLeast(90)
 
@@ -197,32 +198,31 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         clipTop = 0
         clipBottom = height
 
-        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 20, 4)
-        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 20, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 20, M3Theme.withAlpha(t.outlineVariant, 170), 0.9f)
+        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
+        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
+        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180))
 
-        val barH = if (winH < 270) 38 else 46
-        val railW = if (winW < 440) 64 else 82
+        val barH = 40
+        val footerH = 44
+        val railW = (winW * 0.13f).roundToInt().coerceIn(70, 84)
 
         renderTopAppBar(g, mouseX, mouseY, barH, t)
-        renderNavigationRail(g, mouseX, mouseY, barH, railW, t)
+        renderNavigationRail(g, mouseX, mouseY, barH, footerH, railW, t)
 
-        contentX = winX + railW + 16
-        contentY = winY + barH + 10
-        contentW = winW - railW - 28
-        contentH = winH - barH - 18
+        contentX = winX + railW + 12
+        contentY = winY + barH + 8
+        contentW = winW - railW - 22
+        contentH = winH - barH - footerH - 16
 
-        val actionBarH = 44
-        val bodyH = (contentH - actionBarH - 8).coerceAtLeast(60)
         clipTop = contentY
-        clipBottom = contentY + bodyH
+        clipBottom = contentY + contentH
 
-        val maxScroll = max(0, lastContentHeight - bodyH)
+        val maxScroll = max(0, lastContentHeight - contentH)
         tabScroll[activeTab] = tabScroll[activeTab].coerceIn(0, maxScroll)
 
-        searchBox?.visible = (activeTab == 0)
+        searchBoxInViewport = false
 
-        g.enableScissor(contentX, contentY, contentX + contentW, contentY + bodyH)
+        g.enableScissor(contentX, contentY, contentX + contentW, contentY + contentH)
         val yStart = contentY - tabScroll[activeTab]
         val endY = when (activeTab) {
             0 -> renderBiomePickerTab(g, mouseX, mouseY, yStart, t, partialTick)
@@ -231,49 +231,52 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             else -> renderSurfaceActionsTab(g, mouseX, mouseY, yStart, t)
         }
         g.disableScissor()
+        searchBox?.visible = (activeTab == 0 && searchBoxInViewport)
         lastContentHeight = (endY - yStart).coerceAtLeast(0)
 
         if (maxScroll > 0) {
             val trackX = contentX + contentW - 4
-            val thumbH = max(24, (bodyH * bodyH) / max(bodyH + 1, lastContentHeight))
-            val thumbY = contentY + ((bodyH - thumbH) * (tabScroll[activeTab].toFloat() / maxScroll.toFloat())).toInt()
-            M3Draw.fillRoundedRect(g, trackX, contentY + 2, 3, bodyH - 4, 2, t.surfaceHigh)
-            M3Draw.fillRoundedRect(g, trackX, thumbY, 3, thumbH, 2, M3Theme.withAlpha(t.outline, 160))
+            val thumbH = max(20, (contentH * contentH) / max(contentH + 1, lastContentHeight))
+            val thumbY = contentY + ((contentH - thumbH) * (tabScroll[activeTab].toFloat() / maxScroll.toFloat())).toInt()
+            M3Draw.fillRoundedRect(g, trackX, contentY + 2, 4, contentH - 4, 2, t.surfaceHigh)
+            M3Draw.fillRoundedRect(g, trackX, thumbY, 4, thumbH, 2, t.primary)
         }
 
         clipTop = 0
         clipBottom = height
-        renderActionBar(g, mouseX, mouseY, contentY + bodyH + 6, actionBarH - 6, t)
+        renderActionBar(g, mouseX, mouseY, winY + winH - footerH, footerH, t)
     }
 
     private fun renderTopAppBar(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, t: M3Palette) {
-        M3Draw.fillRoundedRect(g, winX + 1, winY + 1, winW - 2, barH - 1, 19, t.surfaceLow)
-        g.fill(winX + 1, winY + barH - 1, winX + winW - 1, winY + barH, M3Theme.withAlpha(t.outlineVariant, 130))
+        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
 
-        M3Draw.fillCircleF(g, winX + 22f, winY + barH * 0.5f, 7f, 0xFF1B8A5A.toInt())
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, 0xFF1B8A5A.toInt())
         val titleText = I18n.get("terrapaver.biome.gui.title")
-        val titleX = winX + 36
-        val closeX = winX + winW - 36
+        val titleX = winX + 32
+        val closeSize = 24
+        val closeX = winX + winW - closeSize - 12
+        val closeY = winY + (barH - closeSize) / 2
 
         val currentBiomeName = formatBiomeName(cfg.targetBiome)
         val badgeText = M3Draw.fitText(font, currentBiomeName, 140)
-        val badgeW = font.width(badgeText) + 20
-        val badgeX = closeX - badgeW - 10
-        M3Draw.fillRoundedRect(g, badgeX, winY + (barH - 22) / 2, badgeW, 22, 11, t.secondaryContainer)
-        g.drawString(font, badgeText, badgeX + 10, winY + (barH - 8) / 2, t.onSecondaryContainer, false)
+        val badgeW = font.width(badgeText) + 18
+        val badgeX = closeX - badgeW - 8
+        M3Draw.fillRoundedRect(g, badgeX, winY + (barH - 20) / 2, badgeW, 20, 10, t.secondaryContainer)
+        g.drawString(font, badgeText, badgeX + 9, winY + (barH - 8) / 2, t.onSecondaryContainer, false)
 
-        g.drawString(font, M3Draw.fitText(font, titleText, badgeX - titleX - 12), titleX, winY + (barH - 8) / 2, t.onSurface, false)
+        g.drawString(font, M3Draw.fitText(font, titleText, badgeX - titleX - 10), titleX, winY + (barH - 8) / 2, t.onSurface, false)
 
-        val closeY = winY + (barH - 24) / 2
-        val hoverClose = mouseX in closeX..(closeX + 24) && mouseY in closeY..(closeY + 24)
-        M3Draw.fillRoundedRect(g, closeX, closeY, 24, 24, 12, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
+        val hoverClose = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
+        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
         g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
-        registerClick(closeX, closeY, 24, 24) { onClose() }
+        registerClick(closeX, closeY, closeSize, closeSize) {
+            save()
+            onClose()
+        }
     }
 
-    private fun renderNavigationRail(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, railW: Int, t: M3Palette) {
-        g.fill(winX + 1, winY + barH, winX + railW, winY + winH - 16, t.surfaceLow)
-        g.fill(winX + railW, winY + barH, winX + railW + 1, winY + winH - 1, M3Theme.withAlpha(t.outlineVariant, 130))
+    private fun renderNavigationRail(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, footerH: Int, railW: Int, t: M3Palette) {
+        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
 
         val tabs = arrayOf(
             I18n.get("terrapaver.biome.tab.pick"),
@@ -281,28 +284,32 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             I18n.get("terrapaver.biome.tab.height"),
             I18n.get("terrapaver.biome.tab.surface")
         )
-        var y = winY + barH + 14
+        var y = winY + barH + 10
+        val pillW = railW - 14
+        val pillX = winX + 6
+        val pillH = 34
         for (i in tabs.indices) {
             val selected = (activeTab == i)
-            val pillW = railW - 14
-            val pillX = winX + 7
-            val hover = mouseX in pillX..(pillX + pillW) && mouseY in y..(y + 34)
+            val hover = mouseX in pillX..(pillX + pillW) && mouseY in y..(y + pillH)
             val bg = when {
                 selected -> t.primaryContainer
-                hover -> t.surfaceHigh
+                hover -> t.surfaceContainer
                 else -> 0x00000000
             }
             if ((bg ushr 24) > 0) {
-                M3Draw.fillRoundedRect(g, pillX, y, pillW, 34, 15, bg)
+                M3Draw.fillRoundedRect(g, pillX, y, pillW, pillH, 10, bg)
             }
-            val label = M3Draw.fitText(font, tabs[i], pillW - 8)
+            if (selected) {
+                M3Draw.fillRoundedRect(g, pillX + 2, y + 8, 3, pillH - 16, 2, t.primary)
+            }
+            val label = M3Draw.fitText(font, tabs[i], pillW - 12)
             val lx = pillX + (pillW - font.width(label)) / 2
-            g.drawString(font, label, lx, y + 13, if (selected) t.onPrimaryContainer else t.onSurfaceVariant, false)
-            registerClick(pillX, y, pillW, 34) {
+            g.drawString(font, label, lx, y + (pillH - 8) / 2, if (selected) t.onPrimaryContainer else t.onSurfaceVariant, false)
+            registerClick(pillX, y, pillW, pillH) {
                 activeTab = i
                 searchBox?.isFocused = (i == 0)
             }
-            y += 42
+            y += pillH + 5
         }
     }
 
@@ -340,8 +347,9 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             sb.y = sbY
             sb.width = sbW
             sb.setTextColor(t.onSurface)
-            if (y + 28 >= clipTop && y <= clipBottom) {
-                if (sb.value.isEmpty()) {
+            if (y + 26 >= clipTop && y + 2 <= clipBottom) {
+                searchBoxInViewport = true
+                if (sb.value.isEmpty() && !focused) {
                     val hint = M3Draw.fitText(font, I18n.get("terrapaver.biome.search_hint"), sbW)
                     g.drawString(font, hint, sbX, sbY, t.outline, false)
                 }
@@ -867,50 +875,17 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         return y
     }
 
-    private fun renderActionBar(g: GuiGraphics, mouseX: Int, mouseY: Int, y: Int, h: Int, t: M3Palette) {
-        g.fill(contentX, y - 4, contentX + contentW, y - 3, M3Theme.withAlpha(t.outlineVariant, 110))
+    private fun renderActionBar(g: GuiGraphics, mouseX: Int, mouseY: Int, fy: Int, footerH: Int, t: M3Palette) {
+        g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
 
-        val undoLbl = I18n.get("terrapaver.biome.btn.undo")
-        val clearLbl = I18n.get("terrapaver.biome.btn.clear_box")
+        val btnY = fy + 9
+        val btnH = 26
         val resetLbl = I18n.get("terrapaver.action.reset")
-        val doneLbl = I18n.get("terrapaver.gui.done")
-        val applyLbl = I18n.get("terrapaver.biome.btn.apply_here")
-
-        val gap = 5
-        val minPerBtn = 52
-        var undoW = (font.width(undoLbl) + 18).coerceAtLeast(minPerBtn)
-        var clearW = (font.width(clearLbl) + 18).coerceAtLeast(minPerBtn)
-        var resetW = (font.width(resetLbl) + 18).coerceAtLeast(minPerBtn)
-        var doneW = (font.width(doneLbl) + 20).coerceAtLeast(minPerBtn)
-        var applyW = (font.width(applyLbl) + 24).coerceAtLeast(66)
-
-        val totalNeeded = undoW + clearW + resetW + doneW + applyW + gap * 4
-        if (totalNeeded > contentW) {
-            val scale = (contentW - gap * 4).toFloat() / (undoW + clearW + resetW + doneW + applyW).toFloat()
-            undoW = (undoW * scale).toInt()
-            clearW = (clearW * scale).toInt()
-            resetW = (resetW * scale).toInt()
-            doneW = (doneW * scale).toInt()
-            applyW = contentW - gap * 4 - undoW - clearW - resetW - doneW
-        }
-
-        // Left: secondary controls (Undo, Clear Box, Reset Defaults)
-        drawActionButton(
-            g, mouseX, mouseY, contentX, y, undoW, h, undoLbl,
-            if (ClientBiomeState.canUndo) ButtonStyle.TONAL else ButtonStyle.OUTLINED, t
-        ) {
-            TerraPaverNet.sendToServer(TerraPaverNet.C2SBiomeControl(TerraPaverNet.BIOME_ACTION_UNDO))
-        }
+        val resetW = (font.width(resetLbl) + 22).coerceIn(76, 120)
+        val resetX = winX + winW - resetW - 14
 
         drawActionButton(
-            g, mouseX, mouseY, contentX + undoW + gap, y, clearW, h, clearLbl,
-            ButtonStyle.OUTLINED, t
-        ) {
-            TerraPaverNet.sendToServer(TerraPaverNet.C2SBiomeControl(TerraPaverNet.BIOME_ACTION_CLEAR))
-        }
-
-        drawActionButton(
-            g, mouseX, mouseY, contentX + undoW + clearW + gap * 2, y, resetW, h, resetLbl,
+            g, mouseX, mouseY, resetX, btnY, resetW, btnH, resetLbl,
             ButtonStyle.OUTLINED, t
         ) {
             cfg = BiomeConfig()
@@ -923,26 +898,45 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             rebuildFilter()
         }
 
-        // Right: primary dialog actions (Save & Close, Apply Here)
-        val applyX = contentX + contentW - applyW
-        val doneX = applyX - doneW - gap
+        val applyLbl = I18n.get("terrapaver.biome.btn.apply_here")
+        val undoLbl = I18n.get("terrapaver.biome.btn.undo")
+        val clearLbl = I18n.get("terrapaver.biome.btn.clear_box")
 
-        drawActionButton(
-            g, mouseX, mouseY, doneX, y, doneW, h, doneLbl,
-            ButtonStyle.TONAL, t
-        ) {
-            save()
-            onClose()
+        var bx = winX + 14
+        val maxLeftX = resetX - 8
+        val applyW = min(116, max(76, maxLeftX - bx))
+        if (applyW >= 64) {
+            drawActionButton(
+                g, mouseX, mouseY, bx, btnY, applyW, btnH, applyLbl,
+                ButtonStyle.FILLED, t
+            ) {
+                save()
+                val player = Minecraft.getInstance().player ?: return@drawActionButton
+                TerraPaverNet.sendToServer(TerraPaverNet.C2SApplyBiomeBrush(player.blockPosition(), cfg.toJson()))
+                onClose()
+            }
+            bx += applyW + 8
         }
 
-        drawActionButton(
-            g, mouseX, mouseY, applyX, y, applyW, h, applyLbl,
-            ButtonStyle.FILLED, t
-        ) {
-            save()
-            val player = Minecraft.getInstance().player ?: return@drawActionButton
-            TerraPaverNet.sendToServer(TerraPaverNet.C2SApplyBiomeBrush(player.blockPosition(), cfg.toJson()))
-            onClose()
+        if (ClientBiomeState.canUndo && bx + 68 <= maxLeftX) {
+            val undoW = min(84, maxLeftX - bx)
+            drawActionButton(
+                g, mouseX, mouseY, bx, btnY, undoW, btnH, undoLbl,
+                ButtonStyle.TONAL, t
+            ) {
+                TerraPaverNet.sendToServer(TerraPaverNet.C2SBiomeControl(TerraPaverNet.BIOME_ACTION_UNDO))
+            }
+            bx += undoW + 8
+        }
+
+        if (bx + 72 <= maxLeftX) {
+            val clearW = min(98, maxLeftX - bx)
+            drawActionButton(
+                g, mouseX, mouseY, bx, btnY, clearW, btnH, clearLbl,
+                ButtonStyle.OUTLINED, t
+            ) {
+                TerraPaverNet.sendToServer(TerraPaverNet.C2SBiomeControl(TerraPaverNet.BIOME_ACTION_CLEAR))
+            }
         }
     }
 
@@ -1013,7 +1007,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         t: M3Palette,
         body: (cx: Int, cy: Int, cw: Int) -> Unit
     ): Int {
-        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 14)
+        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 12)
+        M3Draw.strokeRoundedRect(g, x, y, w, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         g.drawString(font, M3Draw.fitText(font, title, w - 28), x + 14, y + 11, t.primary, false)
         body(x + 14, y + 28, w - 28)
         return y + h + 10

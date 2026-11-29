@@ -358,8 +358,9 @@ object ServerPavingManager {
                     job.healing = true
                 }
             } else {
-                val healDone = job.builder.healLandscapeStep(128)
-                if (healDone) {
+                val healDone = job.builder.healLandscapeStep(job.stations, 128)
+                val clearDone = if (healDone) job.builder.carveCorridorClearanceStep(job.stations, 48) else false
+                if (healDone && clearDone) {
                     finished.add(uuid)
                     job.streamer.releaseAll()
                     if (job.snapshot.size() > 0) {
