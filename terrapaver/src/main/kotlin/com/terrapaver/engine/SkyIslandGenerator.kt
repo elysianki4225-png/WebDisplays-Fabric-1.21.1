@@ -102,7 +102,7 @@ object SkyIslandGenerator {
     fun generatePlan(level: ServerLevel, center: BlockPos, rawCfg: SkyIslandConfig): IslandPlan? {
         val cfg = rawCfg.copySanitized()
         val biomeReg = level.registryAccess().registryOrThrow(Registries.BIOME)
-        val seed = if (cfg.seed != 0L) cfg.seed else (System.nanoTime() xor (center.asLong() * 0x9E3779B97F4A7C15L.toLong()))
+        val seed = if (cfg.seed != 0L) cfg.seed else (System.nanoTime() xor (center.asLong() * 0x4F1BBCDCBA74A9D5L))
         val rng = Random(seed)
 
         val primaryHolder = resolveBiomeHolder(level, center, cfg, rng) ?: return null
