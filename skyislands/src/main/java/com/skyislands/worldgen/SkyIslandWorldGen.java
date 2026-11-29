@@ -73,8 +73,11 @@ public final class SkyIslandWorldGen {
                         level, serverLevel.getChunkSource().randomState()
                     );
                     boolean isEnd = serverLevel.dimension() == Level.END;
+                    Holder<Biome> localBiome = isEnd ? null : serverLevel.getUncachedNoiseBiome(
+                        centerX >> 2, surfaceY >> 2, centerZ >> 2
+                    );
                     SkyIslandPlanner.Blueprint built = SkyIslandPlanner.buildBlueprint(
-                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd
+                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd, localBiome
                     );
                     bp = (built != null) ? built : NULL_MARKER;
                     if (BLUEPRINT_CACHE.size() >= MAX_CACHED_BLUEPRINTS) {

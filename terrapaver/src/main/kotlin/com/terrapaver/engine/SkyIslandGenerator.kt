@@ -694,7 +694,8 @@ object SkyIslandGenerator {
                         depthFromTop <= 8 -> badlandsStrata(wy)
                     else -> {
                         val strata = valueNoise3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08)
-                        if (depthFromTop >= 22) {
+                        val deepThreshold = 20.0 + (fbm2d(seed + 271L, wx * 0.09, wz * 0.09, 2) - 0.5) * 8.0
+                        if (depthFromTop >= deepThreshold) {
                             prof.lowerCoreBlock
                         } else if (prof.accentRock != prof.deepBlock && strata < 0.22) {
                             prof.accentRock
@@ -3989,7 +3990,9 @@ object SkyIslandGenerator {
                     val state = floraList[rng.nextInt(floraList.size)]
                     if (isValidFloraSupport(groundState, state)) {
                         if (state.block is DoublePlantBlock) {
-                            if (!stage2.containsKey(p2) && !stage0.containsKey(p2)) {
+                            val onRim = !topGrid.containsKey(packXZ(wx + 1, wz)) || !topGrid.containsKey(packXZ(wx - 1, wz)) ||
+                                !topGrid.containsKey(packXZ(wx, wz + 1)) || !topGrid.containsKey(packXZ(wx, wz - 1))
+                            if (!onRim && !stage2.containsKey(p2) && !stage0.containsKey(p2)) {
                                 stage2[p1] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER)
                                 stage2[p2] = state.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER)
                             }

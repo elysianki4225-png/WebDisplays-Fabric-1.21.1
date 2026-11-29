@@ -1,6 +1,7 @@
 package com.skyislands.worldgen;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -13,21 +14,33 @@ import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CaveVines;
+import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.PointedDripstoneBlock;
+import net.minecraft.world.level.block.SnowLayerBlock;
 import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.block.state.properties.DripstoneThickness;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Ultra-fast, vanilla-authentic procedural sky island planner.
- * Pure natural terrain, vanilla-style concave lakes, caves, ores, and trees — zero self-made structures.
+ * Ultra-fast procedural sky island planner inheriting TerraPaver's best terrain & ecology traits:
+ * - Multi-lobe domain-warped polar silhouettes, ridge mountains, tiered terraces, sky peaks & rings
+ * - Accompanying satellite islets & orbiting floating rock debris
+ * - Slope-exposed cliffs, 3D wavy stone/deepslate strata, cheese+spaghetti caves & interior-only ores
+ * - Multi-lobe LakeFeature-style concave ponds with bank grading, lilypads, ice & cliffside waterfalls
+ * - Coherent FBM flora, biome-authentic tree shapes, glacial spires, wall-anchored vines & dripstone
+ * - Zero self-made structures, zero bridges, zero horizontal pancake banding
  */
 public final class SkyIslandPlanner {
     public static final int CELL_CHUNKS = 8;
@@ -39,17 +52,21 @@ public final class SkyIslandPlanner {
 
     public enum Shape {
         CLASSIC_CRAG,
-        FLOATING_PLATEAU,
+        TIERED_TERRACE,
         ARCHIPELAGO,
         CRATER_LAKE,
-        ALPINE_SPIRE
+        SKY_PEAK,
+        SKY_RING
     }
 
     public enum Theme {
         MEADOW_OAK(Biomes.MEADOW),
         FLOWER_FOREST(Biomes.FLOWER_FOREST),
+        DARK_FOREST(Biomes.DARK_FOREST),
         CHERRY_GROVE(Biomes.CHERRY_GROVE),
         LUSH_GARDEN(Biomes.LUSH_CAVES),
+        JUNGLE_CANOPY(Biomes.JUNGLE),
+        SWAMP_ISLE(Biomes.SWAMP),
         OLD_TAIGA(Biomes.OLD_GROWTH_PINE_TAIGA),
         SNOWY_PEAK(Biomes.SNOWY_SLOPES),
         DESERT_OASIS(Biomes.DESERT),
@@ -258,11 +275,22 @@ public final class SkyIslandPlanner {
     private enum TreeStyle {
         OAK,
         BIRCH,
+        DARK_OAK,
         SPRUCE,
         CHERRY,
         AZALEA,
+        JUNGLE,
+        SWAMP,
         MUSHROOM,
+        GLACIAL_SPIRE,
         CHORUS
+    }
+
+    private enum HangStyle {
+        NONE,
+        ROOTS_AND_VINES,
+        GLOW_BERRIES,
+        DRIPSTONE
     }
 
     private record Palette(
@@ -276,13 +304,18 @@ public final class SkyIslandPlanner {
         BlockState log,
         BlockState leaves,
         TreeStyle treeStyle,
-        BlockState[] flora,
+        double treeChance,
+        BlockState[] groundCover,
+        BlockState[] flowers,
+        HangStyle hangStyle,
         boolean allowSnow,
-        boolean allowHanging,
         boolean allowWater,
+        boolean isColdWater,
+        boolean isLushWater,
         boolean isEnd,
         boolean isBadlands,
-        boolean isDesert
+        boolean isDesert,
+        double reliefMul
     ) {}
 
     private record Lobe(
@@ -301,7 +334,9 @@ public final class SkyIslandPlanner {
         double h2Amp,
         double h2Phase,
         double h3Amp,
-        double h3Phase
+        double h3Phase,
+        double h5Amp,
+        double h5Phase
     ) {}
 
     private static BlockState stateOr(String modId, String path, BlockState fallback) {
@@ -309,6 +344,33 @@ public final class SkyIslandPlanner {
         ResourceLocation id = ResourceLocation.tryBuild(modId, path);
         if (id == null) return fallback;
         return BuiltInRegistries.BLOCK.getOptional(id).map(Block::defaultBlockState).orElse(fallback);
+    }
+
+    private static Theme pickTheme(boolean isEndDimension, Holder<Biome> localBiome, Random rng) {
+        if (isEndDimension) return Theme.END_HIGHLANDS;
+
+        // ~35% chance to echo the underlying local Overworld biome for cohesive exploration
+        if (localBiome != null && rng.nextDouble() < 0.35) {
+            String path = localBiome.unwrapKey().map(k -> k.location().getPath()).orElse("");
+            if (path.contains("cherry")) return Theme.CHERRY_GROVE;
+            if (path.contains("snow") || path.contains("frozen") || path.contains("ice") || path.contains("peaks")) return Theme.SNOWY_PEAK;
+            if (path.contains("taiga") || path.contains("grove")) return Theme.OLD_TAIGA;
+            if (path.contains("jungle") || path.contains("bamboo")) return Theme.JUNGLE_CANOPY;
+            if (path.contains("swamp") || path.contains("mangrove")) return Theme.SWAMP_ISLE;
+            if (path.contains("dark_forest")) return Theme.DARK_FOREST;
+            if (path.contains("flower") || path.contains("birch")) return Theme.FLOWER_FOREST;
+            if (path.contains("badlands") || path.contains("eroded")) return Theme.BADLANDS_MESA;
+            if (path.contains("desert")) return Theme.DESERT_OASIS;
+            if (path.contains("mushroom")) return Theme.MUSHROOM_ISLE;
+            if (path.contains("lush")) return Theme.LUSH_GARDEN;
+        }
+
+        Theme[] owThemes = new Theme[] {
+            Theme.MEADOW_OAK, Theme.MEADOW_OAK, Theme.FLOWER_FOREST, Theme.DARK_FOREST,
+            Theme.CHERRY_GROVE, Theme.LUSH_GARDEN, Theme.JUNGLE_CANOPY, Theme.SWAMP_ISLE,
+            Theme.OLD_TAIGA, Theme.SNOWY_PEAK, Theme.DESERT_OASIS, Theme.BADLANDS_MESA, Theme.MUSHROOM_ISLE
+        };
+        return owThemes[rng.nextInt(owThemes.length)];
     }
 
     private static Palette buildPalette(Theme theme, Random rng) {
@@ -324,110 +386,137 @@ public final class SkyIslandPlanner {
         };
         return switch (theme) {
             case CHERRY_GROVE -> new Palette(
-                Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.ANDESITE.defaultBlockState(),
-                Blocks.SAND.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.ANDESITE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
                 overworldOres,
                 Blocks.CHERRY_LOG.defaultBlockState(),
                 Blocks.CHERRY_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.CHERRY,
-                new BlockState[] { Blocks.PINK_PETALS.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState(), Blocks.ALLIUM.defaultBlockState() },
-                false, true, true, false, false, false
+                TreeStyle.CHERRY, 0.042,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState(), Blocks.PINK_PETALS.defaultBlockState() },
+                new BlockState[] { Blocks.PINK_PETALS.defaultBlockState(), Blocks.ALLIUM.defaultBlockState(), Blocks.LILY_OF_THE_VALLEY.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, false, false, false, false, 1.05
             );
             case LUSH_GARDEN -> new Palette(
-                Blocks.MOSS_BLOCK.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.TUFF.defaultBlockState(),
-                Blocks.CLAY.defaultBlockState(),
+                Blocks.MOSS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.TUFF.defaultBlockState(), Blocks.CLAY.defaultBlockState(),
                 overworldOres,
                 Blocks.OAK_LOG.defaultBlockState(),
                 Blocks.FLOWERING_AZALEA_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.AZALEA,
-                new BlockState[] { Blocks.MOSS_CARPET.defaultBlockState(), Blocks.AZALEA.defaultBlockState(), Blocks.FLOWERING_AZALEA.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState() },
-                false, true, true, false, false, false
+                TreeStyle.AZALEA, 0.036,
+                new BlockState[] { Blocks.MOSS_CARPET.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState() },
+                new BlockState[] { Blocks.AZALEA.defaultBlockState(), Blocks.FLOWERING_AZALEA.defaultBlockState() },
+                HangStyle.GLOW_BERRIES,
+                false, true, false, true, false, false, false, 1.0
+            );
+            case JUNGLE_CANOPY -> new Palette(
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.MOSSY_COBBLESTONE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
+                overworldOres,
+                Blocks.JUNGLE_LOG.defaultBlockState(),
+                Blocks.JUNGLE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
+                TreeStyle.JUNGLE, 0.048,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState(), Blocks.FERN.defaultBlockState() },
+                new BlockState[] { Blocks.MELON.defaultBlockState(), Blocks.BLUE_ORCHID.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, true, false, false, false, 1.1
+            );
+            case SWAMP_ISLE -> new Palette(
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.MUD.defaultBlockState(),
+                stone, deep, Blocks.CLAY.defaultBlockState(), Blocks.CLAY.defaultBlockState(),
+                overworldOres,
+                Blocks.OAK_LOG.defaultBlockState(),
+                Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
+                TreeStyle.SWAMP, 0.034,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState(), Blocks.FERN.defaultBlockState() },
+                new BlockState[] { Blocks.BLUE_ORCHID.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, true, false, false, false, 0.68
+            );
+            case DARK_FOREST -> new Palette(
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.MOSSY_COBBLESTONE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
+                overworldOres,
+                Blocks.DARK_OAK_LOG.defaultBlockState(),
+                Blocks.DARK_OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
+                TreeStyle.DARK_OAK, 0.042,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState(), Blocks.RED_MUSHROOM.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState() },
+                new BlockState[] { Blocks.ROSE_BUSH.defaultBlockState(), Blocks.LILY_OF_THE_VALLEY.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, false, false, false, false, 0.95
             );
             case OLD_TAIGA -> new Palette(
-                Blocks.PODZOL.defaultBlockState(),
-                Blocks.COARSE_DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.MOSSY_COBBLESTONE.defaultBlockState(),
-                Blocks.GRAVEL.defaultBlockState(),
+                Blocks.PODZOL.defaultBlockState(), Blocks.COARSE_DIRT.defaultBlockState(),
+                stone, deep, Blocks.MOSSY_COBBLESTONE.defaultBlockState(), Blocks.GRAVEL.defaultBlockState(),
                 overworldOres,
                 Blocks.SPRUCE_LOG.defaultBlockState(),
                 Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.SPRUCE,
-                new BlockState[] { Blocks.FERN.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState(), Blocks.SWEET_BERRY_BUSH.defaultBlockState() },
-                false, true, true, false, false, false
+                TreeStyle.SPRUCE, 0.042,
+                new BlockState[] { Blocks.FERN.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState() },
+                new BlockState[] { Blocks.SWEET_BERRY_BUSH.defaultBlockState(), Blocks.RED_MUSHROOM.defaultBlockState() },
+                HangStyle.DRIPSTONE,
+                false, true, true, false, false, false, false, 1.15
             );
             case SNOWY_PEAK -> new Palette(
-                Blocks.SNOW_BLOCK.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.ANDESITE.defaultBlockState(),
-                Blocks.GRAVEL.defaultBlockState(),
+                Blocks.SNOW_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.PACKED_ICE.defaultBlockState(), Blocks.GRAVEL.defaultBlockState(),
                 overworldOres,
                 Blocks.SPRUCE_LOG.defaultBlockState(),
                 Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.SPRUCE,
+                TreeStyle.GLACIAL_SPIRE, 0.024,
                 new BlockState[] { Blocks.SNOW.defaultBlockState() },
-                true, false, true, false, false, false
+                new BlockState[] { Blocks.SNOW.defaultBlockState() },
+                HangStyle.DRIPSTONE,
+                true, true, true, false, false, false, false, 1.50
             );
             case DESERT_OASIS -> new Palette(
-                Blocks.SAND.defaultBlockState(),
-                Blocks.SAND.defaultBlockState(),
-                Blocks.SANDSTONE.defaultBlockState(),
-                stone,
-                Blocks.SANDSTONE.defaultBlockState(),
-                Blocks.SAND.defaultBlockState(),
+                Blocks.SAND.defaultBlockState(), Blocks.SAND.defaultBlockState(),
+                Blocks.SANDSTONE.defaultBlockState(), stone, Blocks.SANDSTONE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
                 overworldOres,
                 Blocks.OAK_LOG.defaultBlockState(),
                 Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.OAK,
+                TreeStyle.OAK, 0.0,
                 new BlockState[] { Blocks.DEAD_BUSH.defaultBlockState() },
-                false, false, false, false, false, true
+                new BlockState[0],
+                HangStyle.DRIPSTONE,
+                false, false, false, false, false, false, true, 0.85
             );
             case BADLANDS_MESA -> new Palette(
-                Blocks.RED_SAND.defaultBlockState(),
-                Blocks.TERRACOTTA.defaultBlockState(),
-                Blocks.TERRACOTTA.defaultBlockState(),
-                Blocks.RED_SANDSTONE.defaultBlockState(),
-                Blocks.ORANGE_TERRACOTTA.defaultBlockState(),
-                Blocks.RED_SAND.defaultBlockState(),
+                Blocks.RED_SAND.defaultBlockState(), Blocks.TERRACOTTA.defaultBlockState(),
+                Blocks.TERRACOTTA.defaultBlockState(), Blocks.RED_SANDSTONE.defaultBlockState(),
+                Blocks.ORANGE_TERRACOTTA.defaultBlockState(), Blocks.RED_SAND.defaultBlockState(),
                 overworldOres,
                 Blocks.OAK_LOG.defaultBlockState(),
                 Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.OAK,
+                TreeStyle.OAK, 0.0,
                 new BlockState[] { Blocks.DEAD_BUSH.defaultBlockState() },
-                false, false, false, false, true, false
+                new BlockState[0],
+                HangStyle.DRIPSTONE,
+                false, false, false, false, false, true, false, 1.05
             );
             case MUSHROOM_ISLE -> new Palette(
-                Blocks.MYCELIUM.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.ANDESITE.defaultBlockState(),
-                Blocks.CLAY.defaultBlockState(),
+                Blocks.MYCELIUM.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.ANDESITE.defaultBlockState(), Blocks.CLAY.defaultBlockState(),
                 overworldOres,
                 Blocks.MUSHROOM_STEM.defaultBlockState(),
                 Blocks.RED_MUSHROOM_BLOCK.defaultBlockState(),
-                TreeStyle.MUSHROOM,
+                TreeStyle.MUSHROOM, 0.032,
                 new BlockState[] { Blocks.RED_MUSHROOM.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState() },
-                false, true, true, false, false, false
+                new BlockState[] { Blocks.RED_MUSHROOM.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState() },
+                HangStyle.GLOW_BERRIES,
+                false, true, false, false, false, false, false, 0.90
             );
             case FLOWER_FOREST -> new Palette(
-                Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.DIORITE.defaultBlockState(),
-                Blocks.SAND.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.DIORITE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
                 overworldOres,
                 Blocks.BIRCH_LOG.defaultBlockState(),
                 Blocks.BIRCH_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.BIRCH,
-                new BlockState[] { Blocks.AZURE_BLUET.defaultBlockState(), Blocks.CORNFLOWER.defaultBlockState(), Blocks.LILY_OF_THE_VALLEY.defaultBlockState(), Blocks.ALLIUM.defaultBlockState(), Blocks.SHORT_GRASS.defaultBlockState() },
-                false, true, true, false, false, false
+                TreeStyle.BIRCH, 0.042,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState() },
+                new BlockState[] { Blocks.AZURE_BLUET.defaultBlockState(), Blocks.CORNFLOWER.defaultBlockState(), Blocks.LILY_OF_THE_VALLEY.defaultBlockState(), Blocks.ALLIUM.defaultBlockState(), Blocks.PINK_TULIP.defaultBlockState(), Blocks.ORANGE_TULIP.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, false, false, false, false, 1.0
             );
             case END_HIGHLANDS -> {
                 BlockState endStone = Blocks.END_STONE.defaultBlockState();
@@ -445,23 +534,23 @@ public final class SkyIslandPlanner {
                     },
                     Blocks.CHORUS_PLANT.defaultBlockState(),
                     Blocks.CHORUS_FLOWER.defaultBlockState(),
-                    TreeStyle.CHORUS,
-                    new BlockState[0],
-                    false, false, false, true, false, false
+                    TreeStyle.CHORUS, 0.018,
+                    new BlockState[0], new BlockState[0],
+                    HangStyle.NONE,
+                    false, false, false, false, true, false, false, 1.05
                 );
             }
             default -> new Palette(
-                Blocks.GRASS_BLOCK.defaultBlockState(),
-                Blocks.DIRT.defaultBlockState(),
-                stone, deep,
-                Blocks.ANDESITE.defaultBlockState(),
-                Blocks.SAND.defaultBlockState(),
+                Blocks.GRASS_BLOCK.defaultBlockState(), Blocks.DIRT.defaultBlockState(),
+                stone, deep, Blocks.ANDESITE.defaultBlockState(), Blocks.SAND.defaultBlockState(),
                 overworldOres,
                 Blocks.OAK_LOG.defaultBlockState(),
                 Blocks.OAK_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, true),
-                TreeStyle.OAK,
-                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState(), Blocks.DANDELION.defaultBlockState(), Blocks.POPPY.defaultBlockState(), Blocks.OXEYE_DAISY.defaultBlockState() },
-                false, true, true, false, false, false
+                TreeStyle.OAK, 0.016,
+                new BlockState[] { Blocks.SHORT_GRASS.defaultBlockState() },
+                new BlockState[] { Blocks.DANDELION.defaultBlockState(), Blocks.POPPY.defaultBlockState(), Blocks.OXEYE_DAISY.defaultBlockState(), Blocks.CORNFLOWER.defaultBlockState() },
+                HangStyle.ROOTS_AND_VINES,
+                false, true, false, false, false, false, false, 1.15
             );
         };
     }
@@ -474,7 +563,8 @@ public final class SkyIslandPlanner {
         int centerX,
         int centerZ,
         int surfaceY,
-        boolean isEndDimension
+        boolean isEndDimension,
+        Holder<Biome> localBiome
     ) {
         Random rng = new Random(seed);
         int minBuildY = level.getMinBuildHeight();
@@ -482,99 +572,117 @@ public final class SkyIslandPlanner {
 
         Shape[] shapes = Shape.values();
         Shape shape = shapes[rng.nextInt(shapes.length)];
-        Theme theme;
-        if (isEndDimension) {
-            theme = Theme.END_HIGHLANDS;
-        } else {
-            Theme[] owThemes = new Theme[] {
-                Theme.MEADOW_OAK, Theme.MEADOW_OAK, Theme.FLOWER_FOREST,
-                Theme.CHERRY_GROVE, Theme.LUSH_GARDEN, Theme.OLD_TAIGA,
-                Theme.SNOWY_PEAK, Theme.DESERT_OASIS, Theme.BADLANDS_MESA, Theme.MUSHROOM_ISLE
-            };
-            theme = owThemes[rng.nextInt(owThemes.length)];
-        }
-
+        Theme theme = pickTheme(isEndDimension, localBiome, rng);
         Palette pal = buildPalette(theme, rng);
-        int radius = 13 + rng.nextInt(12); // 13..24
-        int depth = (int) (radius * (0.95 + rng.nextDouble() * 0.65));
-        int altitude = isEndDimension ? (38 + rng.nextInt(42)) : (48 + rng.nextInt(58));
+
+        int radius = 13 + rng.nextInt(11); // 13..23
+        int depth = (int) (radius * (0.92 + rng.nextDouble() * 0.62));
+        int altitude = isEndDimension ? (38 + rng.nextInt(44)) : (48 + rng.nextInt(60));
         int centerY = Math.min(maxBuildY - 26, Math.max(minBuildY + depth + 10, surfaceY + altitude));
         if (centerY - depth <= minBuildY + 2) return null;
 
-        int satCount = shape == Shape.ARCHIPELAGO ? (2 + rng.nextInt(2)) : (rng.nextDouble() < 0.35 ? 1 : 0);
-        Lobe[] lobes = new Lobe[1 + satCount];
-        lobes[0] = makeLobe(0, 0, 0, radius, depth, 4.5 + rng.nextDouble() * 3.5, false, rng);
+        // Main island lobe + 1..3 accompanying satellite islets (always kept within scanExtent=39)
+        int satCount = shape == Shape.ARCHIPELAGO ? (2 + rng.nextInt(2)) : (rng.nextDouble() < 0.60 ? (1 + rng.nextInt(2)) : 0);
+        List<Lobe> lobes = new ArrayList<>(1 + satCount);
+        double mainRelief = 4.5 + rng.nextDouble() * 3.8;
+        lobes.add(makeLobe(0, 0, 0, radius, depth, mainRelief, false, rng));
+        double baseAng = rng.nextDouble() * 2.0 * Math.PI;
         for (int i = 0; i < satCount; i++) {
-            double ang = (i * 2.0 * Math.PI / satCount) + rng.nextDouble() * 0.9;
-            double satR = Math.max(4.5, radius * (0.28 + rng.nextDouble() * 0.16));
-            double dist = Math.min(34.0 - satR, radius + satR + 4.5 + rng.nextDouble() * 4.5);
-            double satD = Math.max(5.0, depth * (0.45 + rng.nextDouble() * 0.15));
-            double satDy = (rng.nextDouble() - 0.35) * 6.0;
-            lobes[1 + i] = makeLobe(Math.cos(ang) * dist, Math.sin(ang) * dist, satDy, satR, satD, 2.2, true, rng);
+            double ang = baseAng + (i * 2.0 * Math.PI / satCount) + (rng.nextDouble() - 0.5) * 0.75;
+            double satR = Math.max(4.5, Math.min(9.5, radius * (0.26 + rng.nextDouble() * 0.16)));
+            double maxDist = 35.0 - satR * 1.25;
+            double dist = Math.min(maxDist, radius * 1.15 + satR + 3.0 + rng.nextDouble() * 3.5);
+            if (dist <= radius * 0.75) continue;
+            double satD = Math.max(5.5, depth * (0.45 + rng.nextDouble() * 0.25));
+            double satDy = (rng.nextDouble() - 0.42) * 10.0;
+            lobes.add(makeLobe(Math.cos(ang) * dist, Math.sin(ang) * dist, satDy, satR, satD, mainRelief * 0.58, true, rng));
         }
 
         int scanExtent = 39; // strictly < 44 cell padding so islands NEVER cross macro-cell boundaries
-        Map<Long, Integer> topGrid = new HashMap<>(1024);
-        Map<Long, Integer> botGrid = new HashMap<>(1024);
-        Map<Long, Integer> lobeGrid = new HashMap<>(1024);
+        Map<Long, Integer> topGrid = new HashMap<>(1200);
+        Map<Long, Integer> botGrid = new HashMap<>(1200);
+        Map<Long, Integer> lobeGrid = new HashMap<>(1200);
 
         int minIslandY = maxBuildY;
         int maxIslandY = minBuildY;
-        double topRelief = (shape == Shape.ALPINE_SPIRE) ? 7.5 : (shape == Shape.FLOATING_PLATEAU ? 2.8 : 4.8);
+        double warpFreq = 0.048;
 
-        // Pass 1: Compute continuous height envelope so we know true neighbor slope / cliff exposure!
+        // Pass 1: TerraPaver-grade multi-band domain-warped silhouette with polar harmonics, ridges & inverted shelves
         for (int ox = -scanExtent; ox <= scanExtent; ox++) {
             int wx = centerX + ox;
             for (int oz = -scanExtent; oz <= scanExtent; oz++) {
                 int wz = centerZ + oz;
 
+                double cont = fbm2d(seed + 11L, wx * 0.032, wz * 0.032, 3) * 2.0 - 1.0;
+                double ridgeRaw = fbm2d(seed + 19L, wx * 0.055, wz * 0.055, 3) * 2.0 - 1.0;
+                double ridgeVal = 1.0 - Math.min(1.0, Math.abs(ridgeRaw));
+                double terraceStep = (shape == Shape.TIERED_TERRACE) ? Math.floor((cont + 1.0) * 2.2) * 1.6 : 0.0;
+
                 int bestTop = Integer.MIN_VALUE;
                 int bestBot = Integer.MAX_VALUE;
                 int bestLobe = -1;
 
-                for (int li = 0; li < lobes.length; li++) {
-                    Lobe lobe = lobes[li];
-                    double lx = ox - lobe.dx;
-                    double lz = oz - lobe.dz;
-                    double rx = (lx * lobe.rotCos - lz * lobe.rotSin) / lobe.aspectX;
-                    double rz = (lx * lobe.rotSin + lz * lobe.rotCos) / lobe.aspectZ;
-                    double dist = Math.hypot(rx, rz);
-                    double ang = Math.atan2(rz, rx);
-                    double warp = Math.sin(ang * 2.0 + lobe.h2Phase) * lobe.h2Amp
-                        + Math.sin(ang * 3.0 + lobe.h3Phase) * lobe.h3Amp
-                        + (fbm2d(lobe.warpSeed, wx * 0.085, wz * 0.085, 2) - 0.5) * 0.30;
-                    double effR = lobe.radius * Math.max(0.45, 1.0 + warp);
-                    if (dist >= effR) continue;
+                for (int li = 0; li < lobes.size(); li++) {
+                    Lobe lobe = lobes.get(li);
+                    double rawRx = ox - lobe.dx;
+                    double rawRz = oz - lobe.dz;
+                    double rotX = (rawRx * lobe.rotCos - rawRz * lobe.rotSin) / lobe.aspectX;
+                    double rotZ = (rawRx * lobe.rotSin + rawRz * lobe.rotCos) / lobe.aspectZ;
 
+                    double warpX = (fbm2d(seed + 17L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42;
+                    double warpZ = (fbm2d(seed + 31L + lobe.warpSeed, wx * warpFreq, wz * warpFreq, 3) - 0.5) * lobe.radius * 0.42;
+                    double dist = Math.hypot(rotX + warpX, rotZ + warpZ);
+                    double theta = Math.atan2(rotZ, rotX);
+                    double polarMod = 1.0
+                        + lobe.h2Amp * Math.cos(2.0 * theta + lobe.h2Phase)
+                        + lobe.h3Amp * Math.cos(3.0 * theta + lobe.h3Phase)
+                        + lobe.h5Amp * Math.cos(5.0 * theta + lobe.h5Phase);
+                    double effR = Math.max(3.2, lobe.radius * polarMod);
                     double normR = dist / effR;
-                    double topNoise = fbm2d(seed + 17L, wx * 0.06, wz * 0.06, 3);
-                    double botNoise = fbm2d(seed + 53L, wx * 0.11, wz * 0.11, 3);
-                    double cragNoise = fbm2d(seed + 79L, wx * 0.17, wz * 0.17, 2);
 
-                    double topOff;
-                    double botOff;
-                    switch (shape) {
-                        case FLOATING_PLATEAU -> {
-                            topOff = Math.pow(Math.max(0.0, 1.0 - normR * normR), 0.38) * 2.4 + (topNoise - 0.5) * 2.2;
-                            botOff = Math.pow(Math.max(0.0, 1.0 - normR * normR), 0.72) * lobe.depth * (0.62 + botNoise * 0.48 + cragNoise * 0.22);
-                        }
-                        case CRATER_LAKE -> {
-                            double rim = !lobe.satellite ? Math.sin(normR * Math.PI) * 3.2 - Math.max(0.0, 0.52 - normR) * 6.5 : 1.0;
-                            topOff = rim + (topNoise - 0.5) * 2.4;
-                            botOff = Math.pow(Math.max(0.0, 1.0 - normR * normR), 0.85) * lobe.depth * (0.60 + botNoise * 0.45 + cragNoise * 0.25);
-                        }
-                        case ALPINE_SPIRE -> {
-                            topOff = Math.pow(Math.max(0.0, 1.0 - normR), 1.28) * (lobe.satellite ? 4.0 : topRelief * 1.45) + (topNoise - 0.5) * 2.8;
-                            botOff = Math.pow(Math.max(0.0, 1.0 - normR), 1.38) * lobe.depth * 1.25 * (0.62 + botNoise * 0.48 + cragNoise * 0.28);
-                        }
-                        default -> {
-                            topOff = Math.pow(Math.max(0.0, 1.0 - normR * normR), 0.65) * (lobe.satellite ? 2.6 : topRelief) + (topNoise - 0.5) * 3.0;
-                            botOff = Math.pow(Math.max(0.0, 1.0 - normR * normR), 0.88) * lobe.depth * (0.58 + botNoise * 0.52 + cragNoise * 0.26);
-                        }
+                    if (shape == Shape.SKY_RING && !lobe.satellite) {
+                        if (normR < 0.36 || normR > 1.0) continue;
+                    } else if (normR > 1.0) {
+                        continue;
                     }
 
-                    int colTop = (int) Math.round(centerY + lobe.dy + topOff);
-                    int colBot = (int) Math.round(centerY + lobe.dy - Math.max(1.5, botOff));
+                    double edgeFactor = (shape == Shape.SKY_RING && !lobe.satellite)
+                        ? Math.max(0.0, Math.min(1.0, 1.0 - Math.pow(Math.abs(normR - 0.68) / 0.32, 1.8)))
+                        : Math.max(0.0, Math.min(1.0, 1.0 - Math.pow(normR, 2.1)));
+                    if (edgeFactor <= 0.03) continue;
+
+                    double rawTopDelta;
+                    if (shape == Shape.SKY_PEAK) {
+                        double peakProfile = Math.pow(Math.max(0.0, 1.0 - normR), 1.25);
+                        rawTopDelta = (peakProfile * lobe.relief * 2.1 + ridgeVal * 3.8 + cont * 1.5) * edgeFactor;
+                    } else if (shape == Shape.CRATER_LAKE && !lobe.satellite) {
+                        if (normR < 0.52) {
+                            rawTopDelta = -5.4 * (1.0 - normR / 0.52) + cont * 1.1;
+                        } else {
+                            double rim = Math.max(0.0, Math.sin(((normR - 0.52) / 0.48) * Math.PI));
+                            rawTopDelta = rim * (4.2 + lobe.relief * 0.46) + cont * 1.5;
+                        }
+                    } else if (shape == Shape.TIERED_TERRACE) {
+                        rawTopDelta = (terraceStep + cont * lobe.relief * 0.70 + ridgeVal * 1.3) * Math.sqrt(edgeFactor);
+                    } else if (theme == Theme.SNOWY_PEAK) {
+                        double crag = Math.pow(Math.max(0.0, 1.0 - normR), 1.35) * lobe.relief * 1.5;
+                        rawTopDelta = (crag + ridgeVal * 3.4 + cont * lobe.relief * 0.85) * Math.sqrt(edgeFactor);
+                    } else if (pal.isBadlands) {
+                        double rawH = (cont * 0.70 + 0.25) * lobe.relief * 1.15 + ridgeVal * 1.6;
+                        rawTopDelta = (Math.floor(rawH / 2.5) * 2.5) * Math.sqrt(edgeFactor);
+                    } else {
+                        rawTopDelta = ((cont * 0.58 + 0.14) * lobe.relief * 1.05 + ridgeVal * 1.65) * Math.sqrt(edgeFactor);
+                    }
+                    double topDelta = rawTopDelta * pal.reliefMul;
+
+                    double spireNoise = fbm2d(seed + 89L, wx * 0.10, wz * 0.10, 4);
+                    double stalactite = Math.pow(ridgeVal, 2.1) * lobe.depth * 0.44;
+                    double coneProfile = Math.pow(edgeFactor, 0.75);
+                    double rawDepth = lobe.depth * coneProfile * (0.56 + 0.62 * spireNoise) + stalactite * coneProfile;
+                    double shelf = Math.floor(rawDepth / 4.0) * 0.35 + rawDepth * 0.88;
+
+                    int colTop = Math.min(maxBuildY - 10, Math.max(minBuildY + 2, (int) Math.round(centerY + lobe.dy + topDelta)));
+                    int colBot = Math.max(minBuildY + 2, Math.min(colTop - 1, (int) Math.round(centerY + lobe.dy - shelf)));
                     if (colTop > bestTop) {
                         bestTop = colTop;
                         bestLobe = li;
@@ -585,9 +693,6 @@ public final class SkyIslandPlanner {
                 }
 
                 if (bestLobe < 0 || bestTop <= bestBot) continue;
-                bestTop = Math.min(maxBuildY - 10, bestTop);
-                bestBot = Math.max(minBuildY + 2, bestBot);
-                if (bestTop <= bestBot) continue;
 
                 long xzKey = packXZ(wx, wz);
                 topGrid.put(xzKey, bestTop);
@@ -600,7 +705,7 @@ public final class SkyIslandPlanner {
 
         if (topGrid.isEmpty()) return null;
 
-        // Pass 2: Materialize vanilla-authentic terrain columns (slope-exposed rock cliffs, wavy 3D noise strata, interior-only ores)
+        // Pass 2: Materialize stratified rock, slope-exposed cliffs, 3D cheese+spaghetti caves, & interior-only ores
         PrimitiveBlockMap map = new PrimitiveBlockMap(32768);
         for (Map.Entry<Long, Integer> entry : topGrid.entrySet()) {
             long xzKey = entry.getKey();
@@ -614,33 +719,43 @@ public final class SkyIslandPlanner {
             int bestBot = botGrid.get(xzKey);
             int thickness = bestTop - bestBot + 1;
 
-            Integer n1 = topGrid.get(packXZ(wx + 1, wz));
-            Integer n2 = topGrid.get(packXZ(wx - 1, wz));
-            Integer n3 = topGrid.get(packXZ(wx, wz + 1));
-            Integer n4 = topGrid.get(packXZ(wx, wz - 1));
-            boolean isRimEdge = n1 == null || n2 == null || n3 == null || n4 == null;
-            int minNeighborTop = Math.min(
-                Math.min(n1 != null ? n1 : bestTop - 6, n2 != null ? n2 : bestTop - 6),
-                Math.min(n3 != null ? n3 : bestTop - 6, n4 != null ? n4 : bestTop - 6)
+            Integer nTop = topGrid.get(packXZ(wx, wz - 1));
+            Integer sTop = topGrid.get(packXZ(wx, wz + 1));
+            Integer wTop = topGrid.get(packXZ(wx - 1, wz));
+            Integer eTop = topGrid.get(packXZ(wx + 1, wz));
+            boolean isRimEdge = nTop == null || sTop == null || wTop == null || eTop == null;
+            int maxSlope = Math.max(
+                Math.max(Math.abs(bestTop - (nTop != null ? nTop : bestTop)), Math.abs(bestTop - (sTop != null ? sTop : bestTop))),
+                Math.max(Math.abs(bestTop - (wTop != null ? wTop : bestTop)), Math.abs(bestTop - (eTop != null ? eTop : bestTop)))
             );
-            int slopeDrop = bestTop - minNeighborTop;
-            boolean cliffExposed = !pal.isDesert && !pal.isEnd && (slopeDrop >= 3 || (isRimEdge && thickness <= 5));
-            int soilDepth = cliffExposed ? 0 : (1 + (int) Math.round(fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 1.8));
-            double deepShift = (fbm2d(seed + 271L, wx * 0.09, wz * 0.09, 2) - 0.5) * 9.0;
+            int minNeighborTop = Math.min(
+                Math.min(nTop != null ? nTop : bestTop, sTop != null ? sTop : bestTop),
+                Math.min(wTop != null ? wTop : bestTop, eTop != null ? eTop : bestTop)
+            );
+            boolean cliffExposed = !pal.isDesert && !pal.isEnd && (maxSlope >= 3 || (isRimEdge && maxSlope >= 2));
+            int soilDepth = cliffExposed ? 0 : (1 + (int) Math.round(fbm2d(seed + 313L, wx * 0.14, wz * 0.14, 2) * 1.6));
+            double deepDither = (fbm2d(seed + 271L, wx * 0.09, wz * 0.09, 2) - 0.5) * 8.0;
 
             for (int wy = bestBot; wy <= bestTop; wy++) {
                 int depthFromTop = bestTop - wy;
 
-                // Small interior caves only away from shell & top soil
-                if (!isRimEdge && thickness >= 10 && depthFromTop >= 4 && wy >= bestBot + 3) {
-                    double c = fbm3d(seed + 91L, wx * 0.11, wy * 0.13, wz * 0.11);
-                    if (c > 0.72) continue;
+                // TerraPaver-style 3D cheese + spaghetti caves (with hillside cave mouths, >=3 solid underside blocks)
+                boolean caveFloorSafe = wy >= bestBot + 3;
+                boolean allowDeepCave = !isRimEdge && thickness >= 10 && depthFromTop >= 4 && depthFromTop <= thickness - 3 && wy <= minNeighborTop - 2;
+                boolean allowHillMouth = !isRimEdge && thickness >= 9 && depthFromTop >= 1 && depthFromTop <= thickness - 3 && wy < centerY + 4;
+                if (caveFloorSafe && (allowDeepCave || allowHillMouth)) {
+                    double cheese = fbm3d(seed + 91L, wx * 0.10, wy * 0.13, wz * 0.10);
+                    double spagA = Math.abs(fbm3d(seed + 131L, wx * 0.085, wy * 0.085, wz * 0.085) - 0.5);
+                    double spagB = Math.abs(fbm3d(seed + 157L, (wx + 73) * 0.085, (wy + 19) * 0.085, (wz - 41) * 0.085) - 0.5);
+                    if ((allowDeepCave && cheese > 0.72) || (spagA < 0.044 && spagB < 0.044)) {
+                        continue;
+                    }
                 }
 
-                // Interior-only vanilla-scale ore pockets (NEVER exposed on outer underside shell!)
+                // Interior-only clustered ore veins (never plastered on outer shell)
                 boolean isOre = !isRimEdge && depthFromTop >= 4 && wy >= bestBot + 3 && pal.ores.length > 0 &&
-                    hash3(seed + 509L, wx >> 2, wy >> 2, wz >> 2) > 0.74 &&
-                    fbm3d(seed + 433L, wx * 0.36, wy * 0.42, wz * 0.36) > 0.72;
+                    hash3(seed + 509L, wx >> 2, wy >> 2, wz >> 2) > 0.73 &&
+                    fbm3d(seed + 433L, wx * 0.38, wy * 0.44, wz * 0.38) > 0.72;
 
                 BlockState blk;
                 if (isOre) {
@@ -654,12 +769,10 @@ public final class SkyIslandPlanner {
                 } else if (pal.isBadlands && depthFromTop <= 8) {
                     blk = badlandsStrata(wy);
                 } else {
-                    // Organic 3D wavy stone/deepslate & stone-pocket variation — zero horizontal pancake lines!
-                    double strata = fbm3d(seed + 211L, wx * 0.08, wy * 0.14, wz * 0.08);
-                    boolean isDeepZone = depthFromTop >= 15 + deepShift && wy < centerY - 10 + deepShift;
-                    if (isDeepZone) {
+                    double strata = fbm3d(seed + 211L, wx * 0.08, wy * 0.16, wz * 0.08);
+                    if (depthFromTop >= 20.0 + deepDither) {
                         blk = pal.deepRock;
-                    } else if (strata < 0.24) {
+                    } else if (strata < 0.22) {
                         blk = pal.stonePocket;
                     } else {
                         blk = pal.rock;
@@ -673,19 +786,21 @@ public final class SkyIslandPlanner {
             }
         }
 
-        // Natural vanilla-style concave lakes/pools (overlapping organic basins + gentle shoreline, zero square pits!)
+        // Natural TerraPaver-grade rotated multi-lobe LakeFeature ponds + cliffside waterfalls
         Set<Long> waterFootprint = new HashSet<>(128);
-        boolean addWater = pal.allowWater && (shape == Shape.CRATER_LAKE || rng.nextDouble() < 0.40);
-        if (addWater) {
-            carveVanillaStylePond(centerX, centerZ, radius, minBuildY, pal, topGrid, waterFootprint, map, rng);
+        if (pal.allowWater) {
+            carveNaturalLakes(centerX, centerZ, radius, lobes, shape == Shape.CRATER_LAKE, minBuildY, pal, topGrid, lobeGrid, waterFootprint, map, rng);
         }
 
-        // Pure natural flora, trees, mushrooms & snow layers (outside water!)
-        placeFloraAndTrees(centerX, centerZ, minBuildY, maxBuildY, pal, topGrid, waterFootprint, map, rng);
+        // Orbiting natural floating rock debris (1-3 block craggy fragments off the island flanks)
+        buildFloatingRockDebris(centerX, centerY, centerZ, radius, depth, minBuildY, maxBuildY, pal, topGrid, map, rng);
 
-        // Underside hanging vines, glow berries & hanging roots
-        if (pal.allowHanging) {
-            placeHangingDetails(centerX, centerZ, minBuildY, botGrid, map, rng);
+        // Pass 3: Coherent FBM trees, glacial spires, mushrooms & wildflowers
+        placeFloraAndTrees(seed, centerX, centerZ, minBuildY, maxBuildY, pal, topGrid, waterFootprint, map, rng);
+
+        // Pass 4: Wall-anchored vines, glow berries, hanging roots & pointed dripstone spires underneath
+        if (pal.hangStyle != HangStyle.NONE) {
+            placeHangingDetails(centerX, centerZ, minBuildY, botGrid, pal, map, rng);
         }
 
         // Bucket flat primitive map directly into per-chunk slices (ZERO BlockPos churn!)
@@ -754,7 +869,7 @@ public final class SkyIslandPlanner {
 
         return new Blueprint(
             minCx, minCz, spanX, spanZ, minBuildY,
-            centerX, centerZ, minIslandY, maxIslandY + 12, radius + 12,
+            centerX, centerZ, minIslandY, maxIslandY + 12, radius + 14,
             biomeHolder, slices
         );
     }
@@ -770,104 +885,187 @@ public final class SkyIslandPlanner {
         };
     }
 
-    /**
-     * Carves an organic vanilla LakeFeature-style multi-blob concave water basin flush with its lowest shore.
-     * No square walls, no floating water, and no artificial rim blocks.
-     */
-    private static void carveVanillaStylePond(
-        int cx, int cz, int radius, int minBuildY, Palette pal,
-        Map<Long, Integer> topGrid, Set<Long> waterFootprint, PrimitiveBlockMap map, Random rng
+    private static double minLobeNormDist(
+        double dx, double dz,
+        double[] ldx, double[] ldz, double[] lrx, double[] lrz, double[] lcos, double[] lsin
     ) {
-        // Pick a random interior spot (not always dead center!)
-        double pAng = rng.nextDouble() * 2.0 * Math.PI;
-        double pDist = rng.nextDouble() * Math.max(1.0, radius * 0.30);
-        int px = cx + (int) Math.round(Math.cos(pAng) * pDist);
-        int pz = cz + (int) Math.round(Math.sin(pAng) * pDist);
-
-        // Generate 3..5 overlapping irregular LakeFeature sub-blobs
-        int blobCount = 3 + rng.nextInt(3);
-        double[] bx = new double[blobCount];
-        double[] bz = new double[blobCount];
-        double[] brx = new double[blobCount];
-        double[] brz = new double[blobCount];
-        for (int i = 0; i < blobCount; i++) {
-            bx[i] = px + (rng.nextDouble() - 0.5) * 4.5;
-            bz[i] = pz + (rng.nextDouble() - 0.5) * 4.5;
-            brx[i] = 2.0 + rng.nextDouble() * 2.4;
-            brz[i] = 2.0 + rng.nextDouble() * 2.4;
+        double best = Double.MAX_VALUE;
+        for (int i = 0; i < ldx.length; i++) {
+            double rx = dx - ldx[i];
+            double rz = dz - ldz[i];
+            double ux = rx * lcos[i] - rz * lsin[i];
+            double uz = rx * lsin[i] + rz * lcos[i];
+            double d = Math.hypot(ux / lrx[i], uz / lrz[i]);
+            if (d < best) best = d;
         }
+        return best;
+    }
 
-        Set<Long> basinCols = new HashSet<>(64);
-        int scan = 8;
-        for (int ox = -scan; ox <= scan; ox++) {
-            for (int oz = -scan; oz <= scan; oz++) {
-                int wx = px + ox;
-                int wz = pz + oz;
-                long k = packXZ(wx, wz);
-                if (!topGrid.containsKey(k)) continue;
-                boolean inside = false;
-                for (int i = 0; i < blobCount; i++) {
-                    double dx = (wx - bx[i]) / brx[i];
-                    double dz = (wz - bz[i]) / brz[i];
-                    if (dx * dx + dz * dz < 1.0) {
-                        inside = true;
+    private static void carveNaturalLakes(
+        int cx, int cz, int mainR, List<Lobe> lobes, boolean isCrater, int minBuildY, Palette pal,
+        Map<Long, Integer> topGrid, Map<Long, Integer> lobeGrid, Set<Long> waterFootprint,
+        PrimitiveBlockMap map, Random rng
+    ) {
+        double pondRoll = rng.nextDouble();
+        int pondCount = isCrater ? 1 : (pondRoll < 0.22 ? 0 : (pondRoll < 0.75 ? 1 : 2));
+        if (pondCount == 0) return;
+
+        List<long[]> placedCenters = new ArrayList<>(pondCount);
+        for (int pIdx = 0; pIdx < pondCount; pIdx++) {
+            Lobe targetLobe = (pIdx > 0 && lobes.size() > 1 && lobes.get(1).radius >= 6.5 && rng.nextDouble() < 0.55)
+                ? lobes.get(1)
+                : lobes.get(0);
+            double lobeR = targetLobe.radius;
+            if (lobeR < 6.5) continue;
+            int lobeCx = (int) Math.round(cx + targetLobe.dx);
+            int lobeCz = (int) Math.round(cz + targetLobe.dz);
+
+            double baseR = Math.max(2.0, Math.min(5.6, lobeR * (0.15 + rng.nextDouble() * 0.14)));
+            int subCount = 2 + rng.nextInt(2);
+            double[] ldx = new double[subCount];
+            double[] ldz = new double[subCount];
+            double[] lrx = new double[subCount];
+            double[] lrz = new double[subCount];
+            double[] lcos = new double[subCount];
+            double[] lsin = new double[subCount];
+            for (int li = 0; li < subCount; li++) {
+                double ang = rng.nextDouble() * 2.0 * Math.PI;
+                double off = (li == 0) ? 0.0 : baseR * (0.35 + rng.nextDouble() * 0.50);
+                ldx[li] = Math.cos(ang) * off;
+                ldz[li] = Math.sin(ang) * off;
+                lrx[li] = baseR * (0.62 + rng.nextDouble() * 0.48);
+                lrz[li] = baseR * (0.54 + rng.nextDouble() * 0.44);
+                double yaw = rng.nextDouble() * Math.PI;
+                lcos[li] = Math.cos(yaw);
+                lsin[li] = Math.sin(yaw);
+            }
+
+            int scanPr = (int) Math.round(baseR * 1.9) + 3;
+            long pondSeed = rng.nextLong();
+            int bestPx = lobeCx;
+            int bestPz = lobeCz;
+            int bestMinRim = Integer.MIN_VALUE;
+            int maxOff = Math.max(1, (int) (lobeR * 0.42));
+            boolean found = false;
+
+            for (int attempt = 0; attempt < 28; attempt++) {
+                int tx = lobeCx + rng.nextInt(-maxOff, maxOff + 1);
+                int tz = lobeCz + rng.nextInt(-maxOff, maxOff + 1);
+                if (Math.hypot(tx - lobeCx, tz - lobeCz) > lobeR * 0.60) continue;
+                boolean tooClose = false;
+                for (long[] pc : placedCenters) {
+                    if (Math.hypot(pc[0] - tx, pc[1] - tz) < baseR * 2.3 + 3.5) {
+                        tooClose = true;
                         break;
                     }
                 }
-                if (inside) basinCols.add(k);
-            }
-        }
-        if (basinCols.size() < 7) return;
+                if (tooClose) continue;
 
-        // Ensure every basin column has a solid non-rim shore neighbor and find lowest shore elevation
-        int minShoreY = Integer.MAX_VALUE;
-        for (long k : basinCols) {
-            int wx = (int) (k >> 32);
-            int wz = (int) k;
-            long[] nKeys = new long[] { packXZ(wx + 1, wz), packXZ(wx - 1, wz), packXZ(wx, wz + 1), packXZ(wx, wz - 1) };
-            for (long nk : nKeys) {
-                Integer nt = topGrid.get(nk);
-                if (nt == null) return; // Too close to outer cliff edge
-                if (!basinCols.contains(nk) && nt < minShoreY) {
-                    minShoreY = nt;
+                boolean allSolid = true;
+                int minRim = Integer.MAX_VALUE;
+                int maxCenterTop = Integer.MIN_VALUE;
+                for (int dx = -scanPr; dx <= scanPr && allSolid; dx++) {
+                    for (int dz = -scanPr; dz <= scanPr; dz++) {
+                        double minD = minLobeNormDist(dx, dz, ldx, ldz, lrx, lrz, lcos, lsin);
+                        if (minD > 1.40) continue;
+                        long k = packXZ(tx + dx, tz + dz);
+                        Integer ty = topGrid.get(k);
+                        if (ty == null || waterFootprint.contains(k)) {
+                            allSolid = false;
+                            break;
+                        }
+                        if (minD >= 0.98) {
+                            if (ty < minRim) minRim = ty;
+                        } else if (ty > maxCenterTop) {
+                            maxCenterTop = ty;
+                        }
+                    }
+                }
+                if (!allSolid || minRim == Integer.MAX_VALUE || maxCenterTop - minRim > 5) continue;
+                if (minRim > bestMinRim) {
+                    bestMinRim = minRim;
+                    bestPx = tx;
+                    bestPz = tz;
+                    found = true;
+                }
+            }
+            if (!found) continue;
+            placedCenters.add(new long[] { bestPx, bestPz });
+
+            int waterY = bestMinRim;
+            Set<Long> carvedCols = new HashSet<>(64);
+            for (int dx = -scanPr; dx <= scanPr; dx++) {
+                for (int dz = -scanPr; dz <= scanPr; dz++) {
+                    int wx = bestPx + dx;
+                    int wz = bestPz + dz;
+                    double warp = (fbm2d(pondSeed, wx * 0.24, wz * 0.24, 2) - 0.5) * 0.42;
+                    double minD = minLobeNormDist(dx, dz, ldx, ldz, lrx, lrz, lcos, lsin) + warp;
+                    if (minD > 1.0) continue;
+                    long k = packXZ(wx, wz);
+                    Integer topY = topGrid.get(k);
+                    if (topY == null) continue;
+                    int dxk = wx - cx + ORIGIN_PAD;
+                    int dzk = wz - cz + ORIGIN_PAD;
+                    if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
+
+                    int pondDepth = minD < 0.34 ? 3 : (minD < 0.68 ? 2 : 1);
+                    int floorY = Math.max(minBuildY + 2, waterY - pondDepth);
+
+                    for (int wy = waterY + 1; wy <= Math.max(topY + 2, waterY + 3); wy++) {
+                        map.remove(packLocal(dxk, dzk, wy - minBuildY));
+                    }
+                    for (int wy = floorY + 1; wy <= waterY; wy++) {
+                        boolean freeze = pal.isColdWater && wy == waterY &&
+                            (minD > 0.66 || fbm2d(pondSeed + 31L, wx * 0.3, wz * 0.3, 2) > 0.58);
+                        map.put(
+                            packLocal(dxk, dzk, wy - minBuildY),
+                            freeze ? Blocks.ICE.defaultBlockState() : Blocks.WATER.defaultBlockState(),
+                            (byte) 1
+                        );
+                    }
+                    double bedNoise = fbm2d(pondSeed + 97L, wx * 0.28, wz * 0.28, 2);
+                    BlockState floorMat = (pondDepth >= 2 && bedNoise > 0.68) ? Blocks.CLAY.defaultBlockState()
+                        : (pondDepth >= 2 && bedNoise < 0.32) ? Blocks.GRAVEL.defaultBlockState()
+                        : (pondDepth == 1 && !pal.isColdWater && bedNoise > 0.48) ? Blocks.SAND.defaultBlockState()
+                        : pal.lakeBed;
+                    map.put(packLocal(dxk, dzk, floorY - 1 - minBuildY), pal.rock, (byte) 0);
+                    map.put(packLocal(dxk, dzk, floorY - minBuildY), floorMat, (byte) 0);
+
+                    if (!pal.isColdWater && pal.isLushWater && minD >= 0.32 && minD <= 0.82 && rng.nextDouble() < 0.14) {
+                        map.put(packLocal(dxk, dzk, waterY + 1 - minBuildY), Blocks.LILY_PAD.defaultBlockState(), (byte) 2);
+                    }
+                    carvedCols.add(k);
+                    waterFootprint.add(k);
+                    topGrid.put(k, floorY);
+                }
+            }
+
+            // Ensure immediate shoreline rim seals water cleanly without weird walls
+            int bankScan = scanPr + 2;
+            for (int dx = -bankScan; dx <= bankScan; dx++) {
+                for (int dz = -bankScan; dz <= bankScan; dz++) {
+                    int wx = bestPx + dx;
+                    int wz = bestPz + dz;
+                    long k = packXZ(wx, wz);
+                    if (carvedCols.contains(k)) continue;
+                    if (!topGrid.containsKey(k)) continue;
+                    boolean touchesFluid = carvedCols.contains(packXZ(wx + 1, wz)) || carvedCols.contains(packXZ(wx - 1, wz))
+                        || carvedCols.contains(packXZ(wx, wz + 1)) || carvedCols.contains(packXZ(wx, wz - 1));
+                    if (!touchesFluid) continue;
+                    int dxk = wx - cx + ORIGIN_PAD;
+                    int dzk = wz - cz + ORIGIN_PAD;
+                    if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
+                    for (int wy = Math.max(minBuildY + 1, waterY - 2); wy <= waterY; wy++) {
+                        map.putIfAbsent(packLocal(dxk, dzk, wy - minBuildY), wy == waterY ? pal.top : pal.sub, (byte) 0);
+                    }
                 }
             }
         }
-        if (minShoreY == Integer.MAX_VALUE) return;
 
-        int waterY = minShoreY;
-        for (long k : basinCols) {
-            int wx = (int) (k >> 32);
-            int wz = (int) k;
-            int dxk = wx - cx + ORIGIN_PAD;
-            int dzk = wz - cz + ORIGIN_PAD;
-            if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
-
-            Integer t = topGrid.get(k);
-            if (t == null) continue;
-            // Deeper in the center, 1-block shallow at edges
-            boolean centerDeep = basinCols.contains(packXZ(wx + 1, wz)) && basinCols.contains(packXZ(wx - 1, wz))
-                && basinCols.contains(packXZ(wx, wz + 1)) && basinCols.contains(packXZ(wx, wz - 1));
-            int depth = centerDeep ? 2 : 1;
-            int bedY = waterY - depth;
-
-            // Natural underwater bed + sealed rock floor beneath
-            map.put(packLocal(dxk, dzk, bedY - 1 - minBuildY), pal.rock, (byte) 0);
-            map.put(packLocal(dxk, dzk, bedY - minBuildY), pal.lakeBed, (byte) 0);
-            for (int y = bedY + 1; y <= waterY; y++) {
-                map.put(packLocal(dxk, dzk, y - minBuildY), Blocks.WATER.defaultBlockState(), (byte) 1);
-            }
-            for (int y = waterY + 1; y <= t + 2; y++) {
-                map.remove(packLocal(dxk, dzk, y - minBuildY));
-            }
-            topGrid.put(k, waterY);
-            waterFootprint.add(k);
-        }
-
-        // Occasional natural cliffside waterfall sourced cleanly from the island rim
-        if (rng.nextDouble() < 0.35) {
+        // Occasional natural cliffside waterfall sourced from rim
+        if (rng.nextDouble() < 0.32) {
             double ang = rng.nextDouble() * 2.0 * Math.PI;
-            for (int step = 2; step <= radius + 4; step++) {
+            for (int step = 2; step <= mainR + 4; step++) {
                 int rx = (int) Math.round(cx + Math.cos(ang) * step);
                 int rz = (int) Math.round(cz + Math.sin(ang) * step);
                 int nx = (int) Math.round(cx + Math.cos(ang) * (step + 1));
@@ -886,11 +1084,42 @@ public final class SkyIslandPlanner {
         }
     }
 
+    private static void buildFloatingRockDebris(
+        int cx, int cy, int cz, int rMax, int dMax, int minBuildY, int maxBuildY,
+        Palette pal, Map<Long, Integer> topGrid, PrimitiveBlockMap map, Random rng
+    ) {
+        int count = 3 + rng.nextInt(4);
+        for (int i = 0; i < count; i++) {
+            double ang = rng.nextDouble() * 2.0 * Math.PI;
+            double dist = Math.min(35.0, rMax * (1.12 + rng.nextDouble() * 0.32));
+            int rx = (int) Math.round(cx + Math.cos(ang) * dist);
+            int rz = (int) Math.round(cz + Math.sin(ang) * dist);
+            if (topGrid.containsKey(packXZ(rx, rz))) continue;
+            int ry = Math.max(minBuildY + 4, Math.min(maxBuildY - 4, cy - rng.nextInt(2, Math.max(4, dMax / 2))));
+            int rad = rng.nextDouble() < 0.35 ? 2 : 1;
+            for (int ox = -rad; ox <= rad; ox++) {
+                for (int oz = -rad; oz <= rad; oz++) {
+                    for (int oy = -1; oy <= 1; oy++) {
+                        if (ox * ox + oy * oy + oz * oz > rad * rad + 1) continue;
+                        int dxk = rx + ox - cx + ORIGIN_PAD;
+                        int dzk = rz + oz - cz + ORIGIN_PAD;
+                        if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
+                        BlockState st = (oy == 1 && ox == 0 && oz == 0) ? pal.top : pal.rock;
+                        map.putIfAbsent(packLocal(dxk, dzk, ry + oy - minBuildY), st, (byte) 0);
+                    }
+                }
+            }
+        }
+    }
+
     private static void placeFloraAndTrees(
-        int cx, int cz, int minBuildY, int maxBuildY, Palette pal,
+        long seed, int cx, int cz, int minBuildY, int maxBuildY, Palette pal,
         Map<Long, Integer> topGrid, Set<Long> waterFootprint, PrimitiveBlockMap map, Random rng
     ) {
-        int treeCount = 0;
+        List<int[]> occupiedTrees = new ArrayList<>(12);
+        double minTreeDist = 4.6;
+
+        // Pass 1: Place well-spaced biome-authentic trees & spires
         for (Map.Entry<Long, Integer> entry : topGrid.entrySet()) {
             long k = entry.getKey();
             if (waterFootprint.contains(k)) continue;
@@ -903,95 +1132,240 @@ public final class SkyIslandPlanner {
 
             BlockState topState = map.get(packLocal(dxk, dzk, ty - minBuildY));
             if (topState == null || !topState.getFluidState().isEmpty()) continue;
+            if (pal.treeChance <= 0.0 || ty + 11 >= maxBuildY) continue;
+            if (!pal.isEnd && topState.getBlock() == pal.rock.getBlock() && pal.treeStyle != TreeStyle.GLACIAL_SPIRE) continue;
 
-            if (pal.allowSnow && topState.getBlock() == Blocks.SNOW_BLOCK &&
-                map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) == null && rng.nextDouble() < 0.22) {
-                map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), Blocks.SNOW.defaultBlockState(), (byte) 2);
+            // Keep trees back from immediate water edge
+            boolean nearWater = false;
+            for (int dx = -2; dx <= 2 && !nearWater; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (waterFootprint.contains(packXZ(wx + dx, wz + dz))) {
+                        nearWater = true;
+                        break;
+                    }
+                }
+            }
+            if (nearWater) continue;
+
+            boolean tooClose = false;
+            for (int[] t : occupiedTrees) {
+                if (Math.hypot(wx - t[0], wz - t[1]) < minTreeDist) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) continue;
+
+            if (rng.nextDouble() < pal.treeChance && map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) == null) {
+                occupiedTrees.add(new int[] { wx, wz });
+                placeTreeByStyle(wx, ty + 1, wz, cx, cz, minBuildY, pal, map, rng);
+            }
+        }
+
+        // Pass 2: FBM-clustered flora & snow drifts (never on bare rock cliffs, never inside water)
+        for (Map.Entry<Long, Integer> entry : topGrid.entrySet()) {
+            long k = entry.getKey();
+            if (waterFootprint.contains(k)) continue;
+            int wx = (int) (k >> 32);
+            int wz = (int) k;
+            int ty = entry.getValue();
+            int dxk = wx - cx + ORIGIN_PAD;
+            int dzk = wz - cz + ORIGIN_PAD;
+            if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
+            if (map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) != null) continue;
+
+            BlockState groundState = map.get(packLocal(dxk, dzk, ty - minBuildY));
+            if (groundState == null || !groundState.getFluidState().isEmpty()) continue;
+            if (!pal.isDesert && !pal.isBadlands && !pal.isEnd && groundState.getBlock() == pal.rock.getBlock()) continue;
+
+            double clusterNoise = fbm2d(seed + 701L, wx * 0.16, wz * 0.16, 2);
+            if (pal.allowSnow) {
+                if (groundState.getBlock() == Blocks.SNOW_BLOCK && clusterNoise > 0.42) {
+                    int layers = clusterNoise > 0.72 ? 2 : 1;
+                    map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers), (byte) 2);
+                }
+                continue;
             }
 
             if (pal.isEnd) {
-                if (rng.nextInt(42) == 0 && map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) == null) {
+                if (rng.nextInt(44) == 0) {
                     map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), Blocks.CHORUS_PLANT.defaultBlockState(), (byte) 2);
                     map.put(packLocal(dxk, dzk, ty + 2 - minBuildY), Blocks.CHORUS_FLOWER.defaultBlockState(), (byte) 2);
                 }
                 continue;
             }
 
-            // Trees only grow on dirt/grass/moss/podzol/mycelium, never bare cliff rock or desert sand
-            boolean validSoil = !pal.isDesert && !pal.isBadlands && topState.getBlock() != pal.rock.getBlock();
-            if (validSoil && treeCount < 8 && Math.floorMod(wx * 73 + wz * 37, 31) == 0 && rng.nextDouble() < 0.45 &&
-                ty + 9 < maxBuildY && map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) == null) {
-                placeVanillaStyleTree(wx, ty + 1, wz, cx, cz, minBuildY, pal, map, rng);
-                treeCount++;
-                continue;
-            }
-
-            if (pal.flora.length > 0 && (pal.isDesert || pal.isBadlands || topState.getBlock() != pal.rock.getBlock()) &&
-                rng.nextDouble() < 0.14 && map.get(packLocal(dxk, dzk, ty + 1 - minBuildY)) == null) {
-                map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), pal.flora[rng.nextInt(pal.flora.length)], (byte) 2);
+            if (clusterNoise > 0.48 && rng.nextDouble() < 0.65) {
+                BlockState[] list = (clusterNoise > 0.63 && pal.flowers.length > 0) ? pal.flowers : pal.groundCover;
+                if (list.length == 0) continue;
+                BlockState st = list[rng.nextInt(list.length)];
+                if (st.getBlock() instanceof DoublePlantBlock) {
+                    boolean onRim = !topGrid.containsKey(packXZ(wx + 1, wz)) || !topGrid.containsKey(packXZ(wx - 1, wz))
+                        || !topGrid.containsKey(packXZ(wx, wz + 1)) || !topGrid.containsKey(packXZ(wx, wz - 1));
+                    if (!onRim && map.get(packLocal(dxk, dzk, ty + 2 - minBuildY)) == null) {
+                        map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), st.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.LOWER), (byte) 2);
+                        map.put(packLocal(dxk, dzk, ty + 2 - minBuildY), st.setValue(DoublePlantBlock.HALF, DoubleBlockHalf.UPPER), (byte) 2);
+                    }
+                } else {
+                    map.put(packLocal(dxk, dzk, ty + 1 - minBuildY), st, (byte) 2);
+                }
             }
         }
     }
 
-    private static void placeVanillaStyleTree(
+    private static void placeTreeByStyle(
         int tx, int ty, int tz, int cx, int cz, int minBuildY,
         Palette pal, PrimitiveBlockMap map, Random rng
     ) {
-        if (pal.treeStyle == TreeStyle.MUSHROOM) {
-            int h = 4 + rng.nextInt(2);
-            for (int i = 0; i < h; i++) {
-                map.put(packLocal(tx - cx + ORIGIN_PAD, tz - cz + ORIGIN_PAD, ty + i - minBuildY), Blocks.MUSHROOM_STEM.defaultBlockState(), (byte) 0);
-            }
-            boolean red = rng.nextBoolean();
-            BlockState cap = red ? Blocks.RED_MUSHROOM_BLOCK.defaultBlockState() : Blocks.BROWN_MUSHROOM_BLOCK.defaultBlockState();
-            for (int ox = -2; ox <= 2; ox++) {
-                for (int oz = -2; oz <= 2; oz++) {
-                    if (red && Math.abs(ox) == 2 && Math.abs(oz) == 2) continue;
-                    int dxk = tx + ox - cx + ORIGIN_PAD;
-                    int dzk = tz + oz - cz + ORIGIN_PAD;
-                    if (dxk > 0 && dzk > 0 && dxk <= 255 && dzk <= 255) {
-                        map.put(packLocal(dxk, dzk, ty + h - minBuildY), cap, (byte) 2);
+        switch (pal.treeStyle) {
+            case GLACIAL_SPIRE -> {
+                if (rng.nextDouble() < 0.55) {
+                    int h = 5 + rng.nextInt(7);
+                    double baseRad = 1.1 + rng.nextDouble() * 1.1;
+                    double leanX = (rng.nextDouble() - 0.5) * 0.24;
+                    double leanZ = (rng.nextDouble() - 0.5) * 0.24;
+                    int prevX = tx;
+                    int prevZ = tz;
+                    for (int y = -1; y <= h; y++) {
+                        double t = Math.max(0, y) / (double) h;
+                        double r = baseRad * Math.pow(1.0 - t, 0.72);
+                        int curX = (int) Math.round(tx + leanX * Math.max(0, y));
+                        int curZ = (int) Math.round(tz + leanZ * Math.max(0, y));
+                        BlockState ice = t > 0.66 ? Blocks.BLUE_ICE.defaultBlockState() : Blocks.PACKED_ICE.defaultBlockState();
+                        putSafe(map, curX, ty + y, curZ, cx, cz, minBuildY, ice, (byte) 2);
+                        if (y > 0 && (curX != prevX || curZ != prevZ)) {
+                            putSafe(map, prevX, ty + y, prevZ, cx, cz, minBuildY, ice, (byte) 2);
+                        }
+                        prevX = curX;
+                        prevZ = curZ;
+                        if (y < h && r >= 0.75) {
+                            int ext = (int) Math.ceil(r + 0.4);
+                            for (int ox = -ext; ox <= ext; ox++) {
+                                for (int oz = -ext; oz <= ext; oz++) {
+                                    if (Math.hypot(ox, oz) <= r) {
+                                        putSafe(map, curX + ox, ty + y, curZ + oz, cx, cz, minBuildY, ice, (byte) 2);
+                                    }
+                                }
+                            }
+                        }
                     }
+                } else {
+                    placeSpruce(tx, ty, tz, cx, cz, minBuildY, pal, map, rng);
                 }
             }
-            return;
-        }
-
-        if (pal.treeStyle == TreeStyle.SPRUCE) {
-            int h = 6 + rng.nextInt(3);
-            for (int i = 0; i < h; i++) {
-                map.put(packLocal(tx - cx + ORIGIN_PAD, tz - cz + ORIGIN_PAD, ty + i - minBuildY), pal.log, (byte) 0);
-            }
-            for (int yOff = 2; yOff <= h + 1; yOff++) {
-                int r = (yOff == h + 1) ? 0 : (yOff == h || yOff == h - 2 || yOff == 2) ? 1 : 2;
-                for (int ox = -r; ox <= r; ox++) {
-                    for (int oz = -r; oz <= r; oz++) {
-                        if (r == 2 && Math.abs(ox) == 2 && Math.abs(oz) == 2) continue;
-                        int dxk = tx + ox - cx + ORIGIN_PAD;
-                        int dzk = tz + oz - cz + ORIGIN_PAD;
-                        if (dxk > 0 && dzk > 0 && dxk <= 255 && dzk <= 255) {
-                            map.putIfAbsent(packLocal(dxk, dzk, ty + yOff - minBuildY), pal.leaves, (byte) 2);
+            case CHERRY -> {
+                int h = 4 + rng.nextInt(2);
+                for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, pal.log, (byte) 0);
+                // Forked leaning cherry branches & wide pink blossom crown
+                for (int b = 0; b < 2; b++) {
+                    int dirX = (b == 0) ? (rng.nextBoolean() ? 1 : -1) : 0;
+                    int dirZ = (b == 1) ? (rng.nextBoolean() ? 1 : -1) : 0;
+                    int bx = tx + dirX;
+                    int bz = tz + dirZ;
+                    putSafe(map, bx, ty + h, bz, cx, cz, minBuildY, pal.log, (byte) 0);
+                    putSafe(map, bx + dirX, ty + h + 1, bz + dirZ, cx, cz, minBuildY, pal.log, (byte) 0);
+                    for (int ox = -2; ox <= 2; ox++) {
+                        for (int oz = -2; oz <= 2; oz++) {
+                            if (Math.abs(ox) == 2 && Math.abs(oz) == 2) continue;
+                            putAbsentSafe(map, bx + dirX + ox, ty + h + 1, bz + dirZ + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                            if (Math.abs(ox) <= 1 && Math.abs(oz) <= 1) {
+                                putAbsentSafe(map, bx + dirX + ox, ty + h + 2, bz + dirZ + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                            }
                         }
                     }
                 }
             }
-            return;
+            case SPRUCE -> placeSpruce(tx, ty, tz, cx, cz, minBuildY, pal, map, rng);
+            case DARK_OAK -> {
+                int h = 5 + rng.nextInt(2);
+                for (int ox = 0; ox <= 1; ox++) {
+                    for (int oz = 0; oz <= 1; oz++) {
+                        for (int i = 0; i < h; i++) {
+                            putSafe(map, tx + ox, ty + i, tz + oz, cx, cz, minBuildY, pal.log, (byte) 0);
+                        }
+                    }
+                }
+                for (int ly = ty + h - 2; ly <= ty + h + 1; ly++) {
+                    int r = (ly == ty + h + 1) ? 1 : 3;
+                    for (int ox = -r + 1; ox <= r; ox++) {
+                        for (int oz = -r + 1; oz <= r; oz++) {
+                            if (Math.abs(ox - 0.5) + Math.abs(oz - 0.5) > r + 0.8) continue;
+                            putAbsentSafe(map, tx + ox, ly, tz + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                        }
+                    }
+                }
+            }
+            case JUNGLE -> {
+                int h = 7 + rng.nextInt(4);
+                for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, pal.log, (byte) 0);
+                for (int ly = ty + h - 2; ly <= ty + h + 1; ly++) {
+                    int r = (ly == ty + h + 1) ? 1 : (ly == ty + h - 1 ? 3 : 2);
+                    for (int ox = -r; ox <= r; ox++) {
+                        for (int oz = -r; oz <= r; oz++) {
+                            if (Math.abs(ox) == r && Math.abs(oz) == r && rng.nextBoolean()) continue;
+                            putAbsentSafe(map, tx + ox, ly, tz + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                        }
+                    }
+                }
+            }
+            case SWAMP -> {
+                int h = 4 + rng.nextInt(2);
+                for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, pal.log, (byte) 0);
+                for (int ly = ty + h - 2; ly <= ty + h + 1; ly++) {
+                    int r = (ly == ty + h + 1) ? 1 : 2;
+                    for (int ox = -r; ox <= r; ox++) {
+                        for (int oz = -r; oz <= r; oz++) {
+                            if (Math.abs(ox) == r && Math.abs(oz) == r && ly >= ty + h) continue;
+                            putAbsentSafe(map, tx + ox, ly, tz + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                        }
+                    }
+                }
+            }
+            case MUSHROOM -> {
+                int h = 4 + rng.nextInt(2);
+                for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, Blocks.MUSHROOM_STEM.defaultBlockState(), (byte) 0);
+                boolean red = rng.nextBoolean();
+                BlockState cap = red ? Blocks.RED_MUSHROOM_BLOCK.defaultBlockState() : Blocks.BROWN_MUSHROOM_BLOCK.defaultBlockState();
+                for (int ox = -2; ox <= 2; ox++) {
+                    for (int oz = -2; oz <= 2; oz++) {
+                        if (red && Math.abs(ox) == 2 && Math.abs(oz) == 2) continue;
+                        putSafe(map, tx + ox, ty + h, tz + oz, cx, cz, minBuildY, cap, (byte) 2);
+                    }
+                }
+            }
+            case CHORUS -> {
+                putSafe(map, tx, ty, tz, cx, cz, minBuildY, Blocks.CHORUS_PLANT.defaultBlockState(), (byte) 2);
+                putSafe(map, tx, ty + 1, tz, cx, cz, minBuildY, Blocks.CHORUS_PLANT.defaultBlockState(), (byte) 2);
+                putSafe(map, tx, ty + 2, tz, cx, cz, minBuildY, Blocks.CHORUS_FLOWER.defaultBlockState(), (byte) 2);
+            }
+            default -> {
+                int h = (pal.treeStyle == TreeStyle.BIRCH) ? (5 + rng.nextInt(2)) : (4 + rng.nextInt(3));
+                for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, pal.log, (byte) 0);
+                for (int ly = ty + h - 2; ly <= ty + h + 1; ly++) {
+                    int r = (ly == ty + h + 1) ? 1 : 2;
+                    for (int ox = -r; ox <= r; ox++) {
+                        for (int oz = -r; oz <= r; oz++) {
+                            if (Math.abs(ox) == r && Math.abs(oz) == r && (ly >= ty + h || rng.nextBoolean())) continue;
+                            putAbsentSafe(map, tx + ox, ly, tz + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
+                        }
+                    }
+                }
+            }
         }
+    }
 
-        int h = (pal.treeStyle == TreeStyle.BIRCH) ? (5 + rng.nextInt(2)) : (4 + rng.nextInt(3));
-        for (int i = 0; i < h; i++) {
-            map.put(packLocal(tx - cx + ORIGIN_PAD, tz - cz + ORIGIN_PAD, ty + i - minBuildY), pal.log, (byte) 0);
-        }
-        for (int ly = ty + h - 2; ly <= ty + h + 1; ly++) {
-            int r = (ly == ty + h + 1) ? 1 : 2;
+    private static void placeSpruce(
+        int tx, int ty, int tz, int cx, int cz, int minBuildY,
+        Palette pal, PrimitiveBlockMap map, Random rng
+    ) {
+        int h = 6 + rng.nextInt(3);
+        for (int i = 0; i < h; i++) putSafe(map, tx, ty + i, tz, cx, cz, minBuildY, pal.log, (byte) 0);
+        for (int yOff = 2; yOff <= h + 1; yOff++) {
+            int r = (yOff == h + 1) ? 0 : ((yOff == h || yOff == h - 2 || yOff == 2) ? 1 : 2);
             for (int ox = -r; ox <= r; ox++) {
                 for (int oz = -r; oz <= r; oz++) {
-                    if (Math.abs(ox) == r && Math.abs(oz) == r && (ly >= ty + h || rng.nextBoolean())) continue;
-                    int dxk = tx + ox - cx + ORIGIN_PAD;
-                    int dzk = tz + oz - cz + ORIGIN_PAD;
-                    if (dxk > 0 && dzk > 0 && dxk <= 255 && dzk <= 255) {
-                        map.putIfAbsent(packLocal(dxk, dzk, ly - minBuildY), pal.leaves, (byte) 2);
-                    }
+                    if (r == 2 && Math.abs(ox) == 2 && Math.abs(oz) == 2) continue;
+                    putAbsentSafe(map, tx + ox, ty + yOff, tz + oz, cx, cz, minBuildY, pal.leaves, (byte) 2);
                 }
             }
         }
@@ -999,32 +1373,111 @@ public final class SkyIslandPlanner {
 
     private static void placeHangingDetails(
         int cx, int cz, int minBuildY, Map<Long, Integer> botGrid,
-        PrimitiveBlockMap map, Random rng
+        Palette pal, PrimitiveBlockMap map, Random rng
     ) {
         for (Map.Entry<Long, Integer> entry : botGrid.entrySet()) {
-            if (rng.nextDouble() > 0.06) continue;
+            if (rng.nextDouble() > 0.11) continue;
             long k = entry.getKey();
             int wx = (int) (k >> 32);
             int wz = (int) k;
             int by = entry.getValue();
-            if (by - 4 <= minBuildY) continue;
+            if (by <= minBuildY + 4) continue;
             int dxk = wx - cx + ORIGIN_PAD;
             int dzk = wz - cz + ORIGIN_PAD;
-            if (dxk <= 0 || dzk <= 0 || dxk > 255 || dzk > 255) continue;
+            if (dxk <= 1 || dzk <= 1 || dxk >= 254 || dzk >= 254) continue;
 
-            int roll = rng.nextInt(3);
-            int len = 1 + rng.nextInt(3);
-            for (int d = 1; d <= len; d++) {
-                BlockState st = switch (roll) {
-                    case 0 -> (d < len
-                        ? Blocks.CAVE_VINES_PLANT.defaultBlockState()
-                        : Blocks.CAVE_VINES.defaultBlockState()).setValue(CaveVines.BERRIES, d == len && rng.nextBoolean());
-                    case 1 -> Blocks.VINE.defaultBlockState().setValue(VineBlock.UP, d == 1);
-                    default -> Blocks.HANGING_ROOTS.defaultBlockState();
-                };
-                if (roll == 2 && d > 1) break;
-                map.putIfAbsent(packLocal(dxk, dzk, by - d - minBuildY), st, (byte) 2);
+            BlockState ceiling = map.get(packLocal(dxk, dzk, by - minBuildY));
+            if (ceiling == null || ceiling.isAir() || ceiling.getBlock() instanceof FallingBlock) continue;
+
+            switch (pal.hangStyle) {
+                case DRIPSTONE -> {
+                    int len = 1 + rng.nextInt(4);
+                    int actual = 0;
+                    for (int d = 1; d <= len; d++) {
+                        if (by - d <= minBuildY + 1 || map.get(packLocal(dxk, dzk, by - d - minBuildY)) != null) break;
+                        actual = d;
+                    }
+                    if (actual >= 1) {
+                        if (actual >= 2) {
+                            map.put(packLocal(dxk, dzk, by - minBuildY), Blocks.DRIPSTONE_BLOCK.defaultBlockState(), (byte) 0);
+                        }
+                        for (int d = 1; d <= actual; d++) {
+                            DripstoneThickness th = (d == actual) ? DripstoneThickness.TIP
+                                : (d == actual - 1) ? DripstoneThickness.FRUSTUM
+                                : (d == 1 && actual >= 3) ? DripstoneThickness.BASE
+                                : DripstoneThickness.MIDDLE;
+                            map.put(
+                                packLocal(dxk, dzk, by - d - minBuildY),
+                                Blocks.POINTED_DRIPSTONE.defaultBlockState()
+                                    .setValue(PointedDripstoneBlock.TIP_DIRECTION, Direction.DOWN)
+                                    .setValue(PointedDripstoneBlock.THICKNESS, th),
+                                (byte) 2
+                            );
+                        }
+                    }
+                }
+                case GLOW_BERRIES -> {
+                    int len = 2 + rng.nextInt(3);
+                    for (int d = 1; d <= len; d++) {
+                        if (by - d <= minBuildY + 1 || map.get(packLocal(dxk, dzk, by - d - minBuildY)) != null) break;
+                        BlockState st = (d < len ? Blocks.CAVE_VINES_PLANT : Blocks.CAVE_VINES).defaultBlockState()
+                            .setValue(CaveVines.BERRIES, d == len && rng.nextBoolean());
+                        map.put(packLocal(dxk, dzk, by - d - minBuildY), st, (byte) 2);
+                    }
+                }
+                case ROOTS_AND_VINES -> {
+                    if (rng.nextDouble() < 0.45) {
+                        int len = 2 + rng.nextInt(4);
+                        boolean anyPlaced = false;
+                        for (int d = 1; d <= len; d++) {
+                            int hy = by - d;
+                            if (hy <= minBuildY + 1 || map.get(packLocal(dxk, dzk, hy - minBuildY)) != null) break;
+                            boolean nw = isWall(map.get(packLocal(dxk, dzk - 1, hy - minBuildY)));
+                            boolean sw = isWall(map.get(packLocal(dxk, dzk + 1, hy - minBuildY)));
+                            boolean ww = isWall(map.get(packLocal(dxk - 1, dzk, hy - minBuildY)));
+                            boolean ew = isWall(map.get(packLocal(dxk + 1, dzk, hy - minBuildY)));
+                            if (!nw && !sw && !ww && !ew) break;
+                            map.put(
+                                packLocal(dxk, dzk, hy - minBuildY),
+                                Blocks.VINE.defaultBlockState()
+                                    .setValue(VineBlock.NORTH, nw)
+                                    .setValue(VineBlock.SOUTH, sw)
+                                    .setValue(VineBlock.WEST, ww)
+                                    .setValue(VineBlock.EAST, ew)
+                                    .setValue(VineBlock.UP, d == 1),
+                                (byte) 2
+                            );
+                            anyPlaced = true;
+                        }
+                        if (!anyPlaced) {
+                            map.putIfAbsent(packLocal(dxk, dzk, by - 1 - minBuildY), Blocks.HANGING_ROOTS.defaultBlockState(), (byte) 2);
+                        }
+                    } else {
+                        map.putIfAbsent(packLocal(dxk, dzk, by - 1 - minBuildY), Blocks.HANGING_ROOTS.defaultBlockState(), (byte) 2);
+                    }
+                }
+                default -> {}
             }
+        }
+    }
+
+    private static boolean isWall(BlockState st) {
+        return st != null && !st.isAir() && st.getFluidState().isEmpty() && !(st.getBlock() instanceof FallingBlock);
+    }
+
+    private static void putSafe(PrimitiveBlockMap map, int wx, int wy, int wz, int cx, int cz, int minBuildY, BlockState st, byte stage) {
+        int dxk = wx - cx + ORIGIN_PAD;
+        int dzk = wz - cz + ORIGIN_PAD;
+        if (dxk > 0 && dzk > 0 && dxk <= 255 && dzk <= 255 && wy > minBuildY) {
+            map.put(packLocal(dxk, dzk, wy - minBuildY), st, stage);
+        }
+    }
+
+    private static void putAbsentSafe(PrimitiveBlockMap map, int wx, int wy, int wz, int cx, int cz, int minBuildY, BlockState st, byte stage) {
+        int dxk = wx - cx + ORIGIN_PAD;
+        int dzk = wz - cz + ORIGIN_PAD;
+        if (dxk > 0 && dzk > 0 && dxk <= 255 && dzk <= 255 && wy > minBuildY) {
+            map.putIfAbsent(packLocal(dxk, dzk, wy - minBuildY), st, stage);
         }
     }
 
@@ -1034,12 +1487,13 @@ public final class SkyIslandPlanner {
         double yaw = rng.nextDouble() * Math.PI;
         return new Lobe(
             dx, dz, dy, r, d, relief, sat,
-            0.72 + rng.nextDouble() * 0.56,
-            0.72 + rng.nextDouble() * 0.56,
+            0.68 + rng.nextDouble() * 0.64,
+            0.68 + rng.nextDouble() * 0.64,
             Math.cos(yaw), Math.sin(yaw),
             rng.nextLong(),
-            0.05 + rng.nextDouble() * 0.12, rng.nextDouble() * 2.0 * Math.PI,
-            0.04 + rng.nextDouble() * 0.10, rng.nextDouble() * 2.0 * Math.PI
+            0.06 + rng.nextDouble() * 0.14, rng.nextDouble() * 2.0 * Math.PI,
+            0.04 + rng.nextDouble() * 0.12, rng.nextDouble() * 2.0 * Math.PI,
+            0.02 + rng.nextDouble() * 0.06, rng.nextDouble() * 2.0 * Math.PI
         );
     }
 
