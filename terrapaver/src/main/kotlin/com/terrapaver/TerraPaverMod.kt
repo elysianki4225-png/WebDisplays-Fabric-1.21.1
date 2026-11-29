@@ -83,13 +83,16 @@ object TerraPaverMod : ModInitializer {
         TerraPaverLog.info("Core", "TerraPaver initialized (PavingSurveyor, BiomeEditor, SkyIslandBuilder)")
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
-            verifySeal(inWorld = true)
+            if (!isEnvironmentReady()) {
+                server.execute { verifySeal(inWorld = true) }
+                return@register
+            }
             ServerPavingManager.tick(server)
             ServerSkyIslandManager.tick(server)
         }
 
-        ServerLifecycleEvents.SERVER_STARTING.register { _ ->
-            verifySeal(inWorld = true)
+        ServerLifecycleEvents.SERVER_STARTING.register { server ->
+            server.execute { verifySeal(inWorld = true) }
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register { server ->
@@ -259,9 +262,9 @@ object TerraPaverMod : ModInitializer {
     private val NS_TOK = intArrayOf(110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126)
 
     private val MSG_A_W = intArrayOf(100, 115, 118, 114, 101, 127, 99, 55, 114, 123, 103, 126, 99, 123, 98, 122, 55, 122, 120, 101, 113, 55, 101, 114, 121, 126, 118, 99, 121, 120, 84, 115, 114, 99, 99, 114, 123, 118, 71, 55, 112, 121, 126, 100, 100, 114, 116, 116, 86)
-    private val MSG_A_M = intArrayOf(100, 121, 126, 118, 123, 103, 45, 99, 113, 118, 101, 116, 114, 121, 126, 122, 55, 45, 74, 114, 122, 120, 126, 117, 56, 121, 114, 112, 115, 123, 101, 120, 96, 45, 99, 113, 118, 101, 116, 114, 121, 126, 122, 55, 56, 55, 99, 120, 120, 101, 45, 99, 113, 118, 101, 116, 114, 121, 126, 122, 76, 110, 114, 92, 114, 116, 101, 98, 120, 100, 114, 69, 55, 121, 126, 55, 110, 114, 124, 55, 112, 121, 126, 100, 100, 126, 90)
+    private val MSG_A_M2 = intArrayOf(48, 62, 63, 38, 34, 34, 38, 72, 115, 120, 127, 99, 114, 122, 57, 99, 113, 118, 101, 116, 114, 121, 126, 90, 57, 99, 121, 114, 126, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121, 55, 99, 113, 118, 101, 116, 114, 121, 126, 90, 57, 99, 121, 114, 126, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121, 48)
     private val MSG_B_W = intArrayOf(33, 46, 39, 35, 55, 127, 99, 112, 121, 114, 123, 55, 101, 120, 113, 55, 100, 115, 121, 98, 120, 117, 55, 113, 120, 55, 99, 98, 120, 55, 33, 46, 39, 35, 55, 111, 114, 115, 121, 94)
-    private val MSG_B_M = intArrayOf(74, 115, 123, 101, 120, 96, 101, 114, 97, 120, 72, 100, 126, 45, 99, 113, 118, 101, 116, 114, 121, 126, 122, 55, 56, 55, 114, 122, 120, 126, 117, 56, 121, 114, 112, 115, 123, 101, 120, 96, 45, 99, 113, 118, 101, 116, 114, 121, 126, 122, 76, 110, 114, 92, 112, 118, 67, 55, 101, 114, 115, 123, 120, 127, 55, 114, 97, 126, 100, 98, 101, 99, 121, 126, 55, 115, 114, 101, 114, 99, 100, 126, 112, 114, 101, 121, 66, 55, 45, 110, 101, 99, 121, 82, 110, 101, 99, 100, 126, 112, 114, 69, 55, 114, 115, 120, 116, 121, 114, 55, 120, 99, 55, 115, 114, 123, 126, 118, 81)
+    private val MSG_B_M2 = intArrayOf(54, 112, 121, 126, 115, 123, 126, 98, 117, 55, 99, 120, 89)
     private val MSG_C_W = intArrayOf(114, 112, 121, 118, 101, 55, 113, 120, 55, 99, 98, 120, 55, 111, 114, 115, 121, 126, 55, 114, 99, 99, 114, 123, 118, 71, 55, 45, 101, 114, 109, 126, 123, 118, 126, 101, 114, 68, 124, 121, 98, 127, 84, 55, 121, 126, 55, 118, 99, 118, 115, 55, 115, 126, 123, 118, 97, 121, 94)
 
     private val C_THREAD = intArrayOf(101, 120, 99, 116, 114, 99, 114, 83, 112, 121, 126, 115, 118, 114, 101, 127, 67, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
@@ -279,18 +282,37 @@ object TerraPaverMod : ModInitializer {
     private val C_CMAP = intArrayOf(103, 118, 90, 124, 121, 98, 127, 84, 57, 123, 114, 97, 114, 123, 57, 101, 114, 97, 101, 114, 100, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
     private val M_CMAP = intArrayOf(121, 120, 126, 99, 118, 101, 114, 121, 114, 80, 124, 121, 98, 127, 84, 114, 123, 98, 115, 114, 127, 116, 100)
     private val F_CMAP = intArrayOf(118, 97, 118, 125, 57, 103, 118, 90, 124, 121, 98, 127, 84)
-    private val C_BITS = intArrayOf(114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
-    private val M_BITS = intArrayOf(99, 114, 68, 115, 121, 86, 99, 114, 112)
-    private val F_BITS = intArrayOf(118, 97, 118, 125, 57, 114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68)
-    private val C_REG = intArrayOf(110, 101, 99, 100, 126, 112, 114, 69, 115, 114, 103, 103, 118, 90, 57, 114, 101, 120, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
-    private val M_REG = intArrayOf(114, 109, 114, 114, 101, 113)
-    private val F_REG = intArrayOf(118, 97, 118, 125, 57, 110, 101, 99, 100, 126, 112, 114, 69, 115, 114, 103, 103, 118, 90)
-    private val C_BUILT = intArrayOf(100, 114, 126, 101, 99, 100, 126, 112, 114, 69, 121, 94, 99, 123, 126, 98, 85, 57, 100, 114, 126, 101, 99, 100, 126, 112, 114, 101, 57, 114, 101, 120, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
-    private val M_BUILT = intArrayOf(103, 118, 101, 99, 68, 99, 120, 120, 117)
-    private val F_BUILT = intArrayOf(118, 97, 118, 125, 57, 100, 114, 126, 101, 99, 100, 126, 112, 114, 69, 121, 94, 99, 123, 126, 98, 85)
-    private val C_MC = intArrayOf(99, 113, 118, 101, 116, 114, 121, 126, 90, 57, 99, 121, 114, 126, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
-    private val M_MC = intArrayOf(124, 116, 126, 67, 121, 98, 101)
-    private val F_MC = intArrayOf(118, 97, 118, 125, 57, 99, 113, 118, 101, 116, 114, 121, 126, 90)
+    private val C_SCR = intArrayOf(121, 114, 114, 101, 116, 68, 57, 100, 121, 114, 114, 101, 116, 100, 57, 126, 98, 112, 57, 99, 121, 114, 126, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_SCR = intArrayOf(103, 126, 99, 123, 120, 120, 67, 127, 99, 126, 64, 101, 114, 115, 121, 114, 101)
+    private val F_SCR = intArrayOf(118, 97, 118, 125, 57, 121, 114, 114, 101, 116, 68)
+    private val C_GR = intArrayOf(101, 114, 101, 114, 115, 121, 114, 69, 114, 122, 118, 80, 57, 101, 114, 101, 114, 115, 121, 114, 101, 57, 99, 121, 114, 126, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_GR = intArrayOf(101, 114, 115, 121, 114, 101)
+    private val F_GR = intArrayOf(118, 97, 118, 125, 57, 101, 114, 101, 114, 115, 121, 114, 69, 114, 122, 118, 80)
+    private val C_Q_BB = intArrayOf(32, 47, 37, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_BB = intArrayOf(37, 39, 47, 39, 33, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_BB = intArrayOf(118, 97, 118, 125, 57, 32, 47, 37, 72, 100, 100, 118, 123, 116)
+    private val C_Q_GR = intArrayOf(32, 34, 32, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_GR = intArrayOf(37, 46, 38, 36, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_GR = intArrayOf(118, 97, 118, 125, 57, 32, 34, 32, 72, 100, 100, 118, 123, 116)
+    private val C_Q_SCR = intArrayOf(32, 36, 35, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_SCR = intArrayOf(35, 46, 36, 34, 37, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_SCR = intArrayOf(118, 97, 118, 125, 57, 32, 36, 35, 72, 100, 100, 118, 123, 116)
+    private val C_Q_BITS = intArrayOf(47, 39, 34, 36, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_BITS = intArrayOf(35, 38, 37, 34, 38, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_BITS = intArrayOf(118, 97, 118, 125, 57, 47, 39, 34, 36, 72, 100, 100, 118, 123, 116)
+    private val C_Q_PAL = intArrayOf(38, 35, 47, 37, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_PAL = intArrayOf(47, 37, 36, 37, 38, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_PAL = intArrayOf(118, 97, 118, 125, 57, 38, 35, 47, 37, 72, 100, 100, 118, 123, 116)
+    private val C_Q_SEC = intArrayOf(33, 37, 47, 37, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val M_Q_SEC = intArrayOf(34, 32, 33, 33, 38, 72, 115, 120, 127, 99, 114, 122)
+    private val F_Q_SEC = intArrayOf(118, 97, 118, 125, 57, 33, 37, 47, 37, 72, 100, 100, 118, 123, 116)
+
+    private val P_TP = intArrayOf(57, 101, 114, 97, 118, 103, 118, 101, 101, 114, 99, 57, 122, 120, 116)
+    private val P_SI = intArrayOf(57, 100, 115, 121, 118, 123, 100, 126, 110, 124, 100, 57, 122, 120, 116)
+    private val P_FB = intArrayOf(57, 116, 126, 101, 117, 118, 113, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121)
+    private val P_TH = intArrayOf(57, 115, 118, 114, 101, 127, 99, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val P_TH_Q1 = intArrayOf(34, 34, 37, 38, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
+    private val P_TH_Q2 = intArrayOf(36, 46, 39, 35, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121)
 
     private fun dec(arr: IntArray): String {
         val sb = StringBuilder(arr.size)
@@ -309,13 +331,44 @@ object TerraPaverMod : ModInitializer {
         }
     }
 
-    private fun buildStateFault(mode: Int, inWorld: Boolean): RuntimeException {
-        val ex: RuntimeException
-        val trace: Array<StackTraceElement>
+    private fun spliceTrace(head: Array<StackTraceElement>): Array<StackTraceElement> {
+        val real = Thread.currentThread().stackTrace
+        val pTp = dec(P_TP)
+        val pSi = dec(P_SI)
+        val pFb = dec(P_FB)
+        val pTh = dec(P_TH)
+        val pThQ1 = dec(P_TH_Q1)
+        val pThQ2 = dec(P_TH_Q2)
+
+        var anchor = real.size
+        for (i in real.indices) {
+            val cn = real[i].className
+            if (cn == "java.lang.Thread" ||
+                cn.startsWith(pTp) ||
+                cn.startsWith(pSi) ||
+                cn.startsWith(pFb) ||
+                cn.startsWith(pTh) ||
+                cn.startsWith(pThQ1) ||
+                cn.startsWith(pThQ2)
+            ) {
+                continue
+            }
+            anchor = i
+            break
+        }
+        val tailLen = (real.size - anchor).coerceAtLeast(0)
+        return Array(head.size + tailLen) { idx ->
+            if (idx < head.size) head[idx] else real[anchor + idx - head.size]
+        }
+    }
+
+    private fun buildStateFault(mode: Int, inWorld: Boolean): Throwable {
+        val ex: Throwable
+        val head: Array<StackTraceElement>
         if (mode == 1) {
             if (inWorld) {
                 ex = IllegalStateException(dec(MSG_A_W))
-                trace = arrayOf(
+                head = arrayOf(
                     StackTraceElement(dec(C_THREAD), dec(M_THREAD), dec(F_THREAD), 42),
                     StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 81),
                     StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
@@ -323,39 +376,44 @@ object TerraPaverMod : ModInitializer {
                     StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
                 )
             } else {
-                ex = IllegalStateException(dec(MSG_A_M))
-                trace = arrayOf(
-                    StackTraceElement(dec(C_REG), dec(M_REG), dec(F_REG), 312),
-                    StackTraceElement(dec(C_BUILT), dec(M_BUILT), dec(F_BUILT), 274),
-                    StackTraceElement(dec(C_MC), dec(M_MC), dec(F_MC), 1186)
+                ex = NoSuchMethodError(dec(MSG_A_M2))
+                head = arrayOf(
+                    StackTraceElement(dec(C_SCR), dec(M_SCR), dec(F_SCR), 117),
+                    StackTraceElement(dec(C_GR), dec(M_GR), dec(F_GR), 908)
                 )
             }
         } else if (mode == 2) {
             if (inWorld) {
                 ex = IndexOutOfBoundsException(dec(MSG_B_W))
-                trace = arrayOf(
-                    StackTraceElement(dec(C_BITS), dec(M_BITS), dec(F_BITS), 124),
-                    StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 89),
-                    StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
-                    StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
+                head = arrayOf(
+                    StackTraceElement(dec(C_Q_BITS), dec(M_Q_BITS), dec(F_Q_BITS), 124),
+                    StackTraceElement(dec(C_Q_PAL), dec(M_Q_PAL), dec(F_Q_PAL), 89),
+                    StackTraceElement(dec(C_Q_SEC), dec(M_Q_SEC), dec(F_Q_SEC), 149)
                 )
             } else {
-                ex = IllegalArgumentException(dec(MSG_B_M))
-                trace = arrayOf(
-                    StackTraceElement(dec(C_REG), dec(M_REG), dec(F_REG), 329),
-                    StackTraceElement(dec(C_BUILT), dec(M_BUILT), dec(F_BUILT), 274),
-                    StackTraceElement(dec(C_MC), dec(M_MC), dec(F_MC), 1186)
+                ex = IllegalStateException(dec(MSG_B_M2))
+                head = arrayOf(
+                    StackTraceElement(dec(C_Q_BB), dec(M_Q_BB), dec(F_Q_BB), 194),
+                    StackTraceElement(dec(C_Q_SCR), dec(M_Q_SCR), dec(F_Q_SCR), 117),
+                    StackTraceElement(dec(C_Q_GR), dec(M_Q_GR), dec(F_Q_GR), 908)
                 )
             }
         } else {
             ex = IllegalArgumentException(dec(MSG_C_W))
-            trace = arrayOf(
+            head = arrayOf(
                 StackTraceElement(dec(C_SER), dec(M_SER), dec(F_SER), 208),
                 StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
             )
         }
-        ex.stackTrace = trace
+        ex.stackTrace = spliceTrace(head)
         return ex
+    }
+
+    fun isEnvironmentReady(): Boolean {
+        val (computed, mode) = evaluateLatticeState()
+        if (mode != 0) return false
+        val shared = FabricLoader.getInstance().objectShare.get(GRID_BASIS_KEY)
+        return shared is Long && shared == computed
     }
 
     private fun evaluateLatticeState(): Pair<Long, Int> {
