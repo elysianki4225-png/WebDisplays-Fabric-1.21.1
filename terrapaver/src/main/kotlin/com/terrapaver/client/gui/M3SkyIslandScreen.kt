@@ -7,6 +7,7 @@ import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyIslandShape
 import com.terrapaver.config.SkyPlacementMode
 import com.terrapaver.config.SkyStructureType
+import com.terrapaver.config.SkyVanillaRuinMode
 import com.terrapaver.item.ItemSkyIslandBuilder
 import com.terrapaver.network.TerraPaverNet
 import net.minecraft.client.Minecraft
@@ -311,11 +312,11 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
                 cfg.radius = it
                 save()
             }
-            drawSliderRow(g, cx, cy + 54, cw, I18n.get("terrapaver.island.opt.depth"), "${cfg.depth}m", 10, 64, { cfg.depth }) {
+            drawSliderRow(g, cx, cy + 54, cw, I18n.get("terrapaver.island.opt.depth"), "${cfg.depth}m", 8, 72, { cfg.depth }) {
                 cfg.depth = it
                 save()
             }
-            drawSliderRow(g, cx, cy + 88, cw, I18n.get("terrapaver.island.opt.relief"), "${cfg.topRelief}m", 2, 28, { cfg.topRelief }) {
+            drawSliderRow(g, cx, cy + 88, cw, I18n.get("terrapaver.island.opt.relief"), "${cfg.topRelief}m", 2, 32, { cfg.topRelief }) {
                 cfg.topRelief = it
                 save()
             }
@@ -373,7 +374,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
                 save()
             }
             g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.island.opt.strict_isolation_desc"), cw), cx, cy + 46, t.onSurfaceVariant, false)
-            drawSliderRow(g, cx, cy + 62, cw, I18n.get("terrapaver.island.opt.sky_pad"), "+${cfg.islandSkyBiomePadding}m", 4, 48, { cfg.islandSkyBiomePadding }) {
+            drawSliderRow(g, cx, cy + 62, cw, I18n.get("terrapaver.island.opt.sky_pad"), "+${cfg.islandSkyBiomePadding}m", 0, 48, { cfg.islandSkyBiomePadding }) {
                 cfg.islandSkyBiomePadding = it
                 save()
             }
@@ -440,9 +441,13 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private fun renderFeaturesTab(g: GuiGraphics, x: Int, startY: Int, w: Int, mouseX: Int, mouseY: Int): Int {
         var y = startY
-        y = drawSectionCard(g, x, y, w, 214) { cx, cy, cw ->
+        y = drawSectionCard(g, x, y, w, 240) { cx, cy, cw ->
             drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.ecosystem"))
             var ry = cy + 20
+            drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.vanilla_features"), cfg.useVanillaFeatures, mouseX, mouseY) {
+                cfg.useVanillaFeatures = !cfg.useVanillaFeatures; save()
+            }
+            ry += 26
             drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.trees"), cfg.generateTreesAndFlora, mouseX, mouseY) {
                 cfg.generateTreesAndFlora = !cfg.generateTreesAndFlora; save()
             }
@@ -479,16 +484,40 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         }
 
         y += 10
-        y = drawSectionCard(g, x, y, w, 92) { cx, cy, cw ->
-            drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.structure"))
-            val types = SkyStructureType.entries
-            val colW = (cw - 16) / 3
-            types.forEachIndexed { idx, st ->
-                val col = idx % 3
-                val row = idx / 3
-                drawChoiceChip(g, cx + col * (colW + 8), cy + 20 + row * 28, colW, 24, I18n.get(st.key), cfg.structureType == st, mouseX, mouseY) {
-                    cfg.structureType = st
-                    save()
+        val ruinCardH = if (cfg.includeVanillaRuin) 120 else 56
+        y = drawSectionCard(g, x, y, w, ruinCardH) { cx, cy, cw ->
+            drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.vanilla_ruin"))
+            drawToggleRow(g, cx, cy + 20, cw, I18n.get("terrapaver.island.opt.include_vanilla_ruin"), cfg.includeVanillaRuin, mouseX, mouseY) {
+                cfg.includeVanillaRuin = !cfg.includeVanillaRuin
+                save()
+            }
+            if (cfg.includeVanillaRuin) {
+                val rModes = SkyVanillaRuinMode.entries
+                val colW = (cw - 16) / 3
+                rModes.forEachIndexed { idx, rm ->
+                    val col = idx % 3
+                    val row = idx / 3
+                    drawChoiceChip(g, cx + col * (colW + 8), cy + 50 + row * 28, colW, 24, I18n.get(rm.key), cfg.vanillaRuinMode == rm, mouseX, mouseY) {
+                        cfg.vanillaRuinMode = rm
+                        save()
+                    }
+                }
+            }
+        }
+
+        if (!cfg.includeVanillaRuin) {
+            y += 10
+            y = drawSectionCard(g, x, y, w, 92) { cx, cy, cw ->
+                drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.structure"))
+                val types = SkyStructureType.entries
+                val colW = (cw - 16) / 3
+                types.forEachIndexed { idx, st ->
+                    val col = idx % 3
+                    val row = idx / 3
+                    drawChoiceChip(g, cx + col * (colW + 8), cy + 20 + row * 28, colW, 24, I18n.get(st.key), cfg.structureType == st, mouseX, mouseY) {
+                        cfg.structureType = st
+                        save()
+                    }
                 }
             }
         }
@@ -512,11 +541,11 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         y += 10
         y = drawSectionCard(g, x, y, w, 128) { cx, cy, cw ->
             drawHeader(g, cx, cy, I18n.get("terrapaver.island.section.build"))
-            drawSliderRow(g, cx, cy + 20, cw, I18n.get("terrapaver.island.opt.elevation"), "+${cfg.altitudeOffset}Y", 12, 160, { cfg.altitudeOffset }) {
+            drawSliderRow(g, cx, cy + 20, cw, I18n.get("terrapaver.island.opt.elevation"), "+${cfg.altitudeOffset}Y", 8, 180, { cfg.altitudeOffset }) {
                 cfg.altitudeOffset = it
                 save()
             }
-            drawSliderRow(g, cx, cy + 54, cw, I18n.get("terrapaver.island.opt.speed"), "${cfg.buildSpeed}/t", 150, 2500, { cfg.buildSpeed }) {
+            drawSliderRow(g, cx, cy + 54, cw, I18n.get("terrapaver.island.opt.speed"), "${cfg.buildSpeed}/t", 150, 3000, { cfg.buildSpeed }) {
                 cfg.buildSpeed = it
                 save()
             }
@@ -602,12 +631,14 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             "${I18n.get("terrapaver.island.spec.shape")}: ${I18n.get(cfg.shape.key)}",
             "${I18n.get("terrapaver.island.spec.biome")}: $biomeLabel",
             "${I18n.get("terrapaver.island.spec.size")}: R${cfg.radius} × D${cfg.depth}",
-            "${I18n.get("terrapaver.island.spec.isolation")}: $isoText"
+            "${I18n.get("terrapaver.island.spec.isolation")}: $isoText",
+            if (cfg.includeVanillaRuin) "${I18n.get("terrapaver.island.spec.ruin")}: ${I18n.get(cfg.vanillaRuinMode.key)}" else "${I18n.get("terrapaver.island.spec.ruin")}: ${I18n.get(cfg.structureType.key)}",
+            I18n.get("terrapaver.island.persist_note")
         )
         for (l in lines) {
             if (sy + 12 > y + h - 8) break
             g.drawString(font, M3Draw.fitText(font, l, cw), cx, sy, t.onSurfaceVariant, false)
-            sy += 14
+            sy += 13
         }
     }
 

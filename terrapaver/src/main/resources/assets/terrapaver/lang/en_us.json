@@ -227,7 +227,7 @@
   "terrapaver.biome.msg.cleared": "Cleared Biome Box selection.",
   "terrapaver.biome.msg.invalid_biome": "Unknown biome ID: %s",
   "terrapaver.biome.msg.applied": "Painted %s (~%d blocks across %d chunks in %d ms)!",
-  "terrapaver.biome.msg.surface_only": "Adapted %d surface/snow blocks for %s (%d ms)!",
+  "terrapaver.biome.msg.surface_only": "Adapted %1$d surface/snow blocks for %2$s (%3$d ms)!",
   "terrapaver.biome.msg.already_target": "Area already matches target biome(s) (%d chunks checked).",
   "terrapaver.biome.msg.filtered_zero": "0 blocks matched Source Filter (%s) — check Dim & Y tab!",
   "terrapaver.biome.msg.y_empty": "Y range [%d..%d] missed biome layers — check Dim & Y tab!",
@@ -338,5 +338,19 @@
   "terrapaver.island.msg.nothing_undo": "No sky island to undo.",
   "terrapaver.island.msg.undone": "Removed sky island (%d blocks & biomes restored)!",
   "terrapaver.island.msg.completed_isolated": "Sky island complete (%d blocks)! Strictly isolated across %d chunks — world below untouched.",
-  "terrapaver.island.msg.completed": "Sky island complete (%d blocks across %d chunks)!"
+  "terrapaver.island.msg.completed": "Sky island complete (%d blocks across %d chunks)!",
+
+  "terrapaver.island.vruin.auto": "Auto Biome Ruin",
+  "terrapaver.island.vruin.village": "Village House",
+  "terrapaver.island.vruin.portal": "Ruined Portal",
+  "terrapaver.island.vruin.temple": "Temple / Outpost",
+  "terrapaver.island.vruin.trail": "Trail Ruins",
+  "terrapaver.island.opt.vanilla_features": "Vanilla Biome Features AI (Real Trees/Flora/Ores)",
+  "terrapaver.island.section.vanilla_ruin": "Vanilla Biome-Matched Ruin / Structure",
+  "terrapaver.island.opt.include_vanilla_ruin": "Include Vanilla Structure Matching Biome",
+  "terrapaver.island.spec.ruin": "Structure",
+  "terrapaver.island.persist_note": "Saved to Vanilla Chunks (Persists if Uninstalled)",
+
+  "terrapaver.log.header": "[TerraPaver] Latest %d diagnostic log lines:",
+  "terrapaver.log.dumped": "[TerraPaver] Diagnostic report saved to: %s"
 }

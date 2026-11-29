@@ -5,6 +5,7 @@ import com.terrapaver.config.BiomeShape
 import com.terrapaver.config.BiomeSplitMode
 import com.terrapaver.config.BiomeVerticalMode
 import com.terrapaver.network.TerraPaverNet
+import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Holder
 import net.minecraft.core.QuartPos
@@ -382,6 +383,32 @@ object ServerBiomeManager {
                     chosen
                 }
 
+                // Capture pre-mutation surface eligibility BEFORE fillBiomesFromNoise alters the chunk's biome!
+                val cMinX = max(minX, cx shl 4)
+                val cMaxX = min(maxX, (cx shl 4) + 15)
+                val cMinZ = max(minZ, cz shl 4)
+                val cMaxZ = min(maxZ, (cz shl 4) + 15)
+                val surfaceEligible = if (cfg.adaptSurfaceBlocks || cfg.adaptWeatherSnow) {
+                    val mask = BooleanArray(256)
+                    val mPos = BlockPos.MutableBlockPos()
+                    for (bx in cMinX..cMaxX) {
+                        for (bz in cMinZ..cMaxZ) {
+                            val gy = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
+                            if (gy < level.minBuildHeight) continue
+                            mPos.set(bx, gy, bz)
+                            val orig = chunk.getNoiseBiome(bx shr 2, gy shr 2, bz shr 2)
+                            if (cfg.preserveRiversAndOceans && (orig.`is`(BiomeTags.IS_RIVER) || orig.`is`(BiomeTags.IS_OCEAN))) {
+                                continue
+                            }
+                            if (sourceFilterId != null && orig.unwrapKey().map { it.location() }.orElse(null) != sourceFilterId) {
+                                continue
+                            }
+                            mask[((bz and 15) shl 4) or (bx and 15)] = true
+                        }
+                    }
+                    mask
+                } else null
+
                 chunk.fillBiomesFromNoise(resolver, sampler)
                 if (pendingLockBits.isNotEmpty()) {
                     val bs = dimLocks.getOrPut(chunkLong) { BitSet(4096) }
@@ -394,23 +421,19 @@ object ServerBiomeManager {
                     chunkBackups[ChunkPos(cx, cz)] = backups
                 }
 
-                if (cfg.adaptSurfaceBlocks || cfg.adaptWeatherSnow) {
-                    val cMinX = max(minX, cx shl 4)
-                    val cMaxX = min(maxX, (cx shl 4) + 15)
-                    val cMinZ = max(minZ, cz shl 4)
-                    val cMaxZ = min(maxZ, (cz shl 4) + 15)
+                if (surfaceEligible != null) {
                     val chunkBlocks = adaptChunkSurface(
                         level = level,
                         chunk = chunk,
                         pickHolderFn = { bx, bz -> pickHolderAt(bx, bz) },
                         cfg = cfg,
-                        sourceFilterId = sourceFilterId,
                         cMinX = cMinX,
                         cMaxX = cMaxX,
                         cMinZ = cMinZ,
                         cMaxZ = cMaxZ,
                         inShapeFn = inShapeFn,
                         edgeAlphaFn = edgeAlphaFn,
+                        surfaceEligible = surfaceEligible,
                         protectedLocks = if (cfg.overwriteExisting) null else existingLockBits,
                         blockBackups = blockBackups
                     )
@@ -434,6 +457,12 @@ object ServerBiomeManager {
         syncState(player)
 
         val ms = max(1L, (System.nanoTime() - startNs) / 1_000_000L)
+        if (changedQuarts > 0 || changedBlocks > 0) {
+            TerraPaverLog.info(
+                "BiomeEditor",
+                "Applied ${cfg.targetBiome} (${cfg.shape}/${cfg.splitMode}) dim=$dimId quarts=$changedQuarts blocks=$changedBlocks chunks=${modifiedChunks.size} in ${ms}ms"
+            )
+        }
         val biomeDisplayName = Component.translatable("biome.${targetId!!.namespace}.${targetId.path}")
         when {
             changedQuarts > 0 -> {
@@ -453,8 +482,8 @@ object ServerBiomeManager {
                 player.displayClientMessage(
                     Component.translatable(
                         "terrapaver.biome.msg.surface_only",
-                        biomeDisplayName,
                         changedBlocks,
+                        biomeDisplayName,
                         ms
                     ),
                     true
@@ -499,13 +528,13 @@ object ServerBiomeManager {
         chunk: ChunkAccess,
         pickHolderFn: (Int, Int) -> Holder.Reference<Biome>,
         cfg: BiomeConfig,
-        sourceFilterId: ResourceLocation?,
         cMinX: Int,
         cMaxX: Int,
         cMinZ: Int,
         cMaxZ: Int,
         inShapeFn: (Int, Int) -> Boolean,
         edgeAlphaFn: (Int, Int) -> Double,
+        surfaceEligible: BooleanArray,
         protectedLocks: BitSet?,
         blockBackups: MutableMap<Long, BlockState>
     ): Int {
@@ -514,6 +543,7 @@ object ServerBiomeManager {
 
         for (bx in cMinX..cMaxX) {
             for (bz in cMinZ..cMaxZ) {
+                if (!surfaceEligible[((bz and 15) shl 4) or (bx and 15)]) continue
                 if (!inShapeFn(bx, bz)) continue
                 if (cfg.edgeFeather > 0) {
                     val alpha = edgeAlphaFn(bx, bz)
@@ -525,14 +555,6 @@ object ServerBiomeManager {
                     continue
                 }
                 pos.set(bx, groundY, bz)
-
-                val curBiome = level.getBiome(pos)
-                if (cfg.preserveRiversAndOceans && (curBiome.`is`(BiomeTags.IS_RIVER) || curBiome.`is`(BiomeTags.IS_OCEAN))) {
-                    continue
-                }
-                if (sourceFilterId != null && curBiome.unwrapKey().map { it.location() }.orElse(null) != sourceFilterId) {
-                    continue
-                }
 
                 val targetHolder = pickHolderFn(bx, bz)
                 val targetId = targetHolder.key().location()
@@ -617,7 +639,9 @@ object ServerBiomeManager {
             restoredChunks.add(chunk)
         }
 
-        for ((posLong, state) in entry.blockBackups) {
+        val bList = entry.blockBackups.entries.toList()
+        for (i in bList.indices.reversed()) {
+            val (posLong, state) = bList[i]
             val pos = BlockPos.of(posLong)
             level.setBlock(pos, state, 2)
         }

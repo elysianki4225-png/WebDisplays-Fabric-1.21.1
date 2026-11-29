@@ -2,6 +2,7 @@ package com.terrapaver.engine
 
 import com.terrapaver.config.PavingConfig
 import com.terrapaver.network.TerraPaverNet
+import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.network.chat.Component
 import net.minecraft.server.MinecraftServer
@@ -51,9 +52,13 @@ object ServerPavingManager {
     )
 
     private val waypointLists = HashMap<UUID, ArrayList<BlockPos>>()
+    private val playerConfigs = HashMap<UUID, PavingConfig>()
     private val activeJobs = HashMap<UUID, ActiveJob>()
     private val previewJobs = HashMap<UUID, PreviewJob>()
     private val undoStacks = HashMap<UUID, ArrayDeque<UndoEntry>>()
+
+    private fun configFor(player: ServerPlayer): PavingConfig =
+        playerConfigs[player.uuid] ?: PavingConfig.clientConfig
 
     fun handleSurveyorClick(player: ServerPlayer, clickedPos: BlockPos) {
         val job = activeJobs[player.uuid]
@@ -64,9 +69,8 @@ object ServerPavingManager {
 
         val list = waypointLists.getOrPut(player.uuid) { ArrayList() }
         val last = list.lastOrNull()
-        // Clicking the same last waypoint again starts paving when >= 2 points exist
         if (last != null && list.size >= 2 && last.distManhattan(clickedPos) <= 1) {
-            startJob(player, list.toList(), PavingConfig.clientConfig)
+            startJob(player, list.toList(), configFor(player))
             return
         }
 
@@ -81,7 +85,7 @@ object ServerPavingManager {
         }
         val list = waypointLists[player.uuid]
         if (list != null && list.size >= 2) {
-            startJob(player, list.toList(), PavingConfig.clientConfig)
+            startJob(player, list.toList(), configFor(player))
         } else {
             addWaypoint(player, player.blockPosition().below())
         }
@@ -93,7 +97,7 @@ object ServerPavingManager {
         list.add(p)
         syncSelection(player)
         if (list.size >= 2) {
-            sendQuickPreview(player, list, PavingConfig.clientConfig)
+            sendQuickPreview(player, list, configFor(player))
             player.displayClientMessage(
                 Component.translatable("terrapaver.msg.wp_added_ready", list.size, p.x, p.y, p.z),
                 true
@@ -112,7 +116,7 @@ object ServerPavingManager {
         list.removeAt(list.lastIndex)
         syncSelection(player)
         if (list.size >= 2) {
-            sendQuickPreview(player, list, PavingConfig.clientConfig)
+            sendQuickPreview(player, list, configFor(player))
         } else {
             TerraPaverNet.sendToPlayer(
                 player,
@@ -171,6 +175,7 @@ object ServerPavingManager {
             return
         }
         val sanitized = cfg.copySanitized()
+        playerConfigs[player.uuid] = sanitized
         previewJobs.remove(player.uuid)?.streamer?.releaseAll()
         activeJobs.remove(player.uuid)?.streamer?.releaseAll()
 
@@ -181,6 +186,7 @@ object ServerPavingManager {
         val level = player.serverLevel()
         val job = ActiveJob(player.uuid, level, list.toList(), sanitized)
         activeJobs[player.uuid] = job
+        TerraPaverLog.info("Paving", "Started paving job for ${player.gameProfile.name}: waypoints=${list.size} mode=${sanitized.pavingMode} width=${sanitized.roadWidth}")
 
         player.displayClientMessage(Component.translatable("terrapaver.msg.started"), true)
         sendStatus(player, job)
@@ -252,6 +258,8 @@ object ServerPavingManager {
 
     fun sendQuickPreview(player: ServerPlayer, waypoints: List<BlockPos>, cfg: PavingConfig) {
         if (waypoints.size < 2) return
+        val sanitized = cfg.copySanitized()
+        playerConfigs[player.uuid] = sanitized
         val xsList = ArrayList<Int>()
         val ysList = ArrayList<Int>()
         val zsList = ArrayList<Int>()
@@ -383,6 +391,7 @@ object ServerPavingManager {
                             true
                         )
                     }
+                    TerraPaverLog.info("Paving", "Completed paving job: placed=${job.builder.placedCount} tunnels=${job.tunnelSegments} viaducts=${job.viaductSegments}")
                 }
             }
 
@@ -399,15 +408,17 @@ object ServerPavingManager {
     fun onDisconnect(player: ServerPlayer) {
         previewJobs.remove(player.uuid)?.streamer?.releaseAll()
         activeJobs.remove(player.uuid)?.streamer?.releaseAll()
+        playerConfigs.remove(player.uuid)
     }
 
-    fun shutdown(server: MinecraftServer) {
+    fun shutdown(@Suppress("UNUSED_PARAMETER") server: MinecraftServer) {
         for (job in previewJobs.values) job.streamer.releaseAll()
         previewJobs.clear()
         for (job in activeJobs.values) {
             job.streamer.releaseAll()
         }
         activeJobs.clear()
+        playerConfigs.clear()
     }
 
     private fun pushUndo(uuid: UUID, level: ServerLevel, snapshot: UndoSnapshot) {

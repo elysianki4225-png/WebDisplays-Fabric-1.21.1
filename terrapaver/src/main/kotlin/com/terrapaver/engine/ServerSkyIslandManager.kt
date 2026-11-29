@@ -1,25 +1,39 @@
 package com.terrapaver.engine
 
 import com.terrapaver.config.SkyIslandConfig
+import com.terrapaver.config.SkyStructureType
+import com.terrapaver.config.SkyVanillaRuinMode
 import com.terrapaver.network.TerraPaverNet
+import com.terrapaver.util.TerraPaverLog
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Holder
 import net.minecraft.core.QuartPos
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.sounds.SoundEvents
 import net.minecraft.sounds.SoundSource
+import net.minecraft.util.RandomSource
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.MobSpawnType
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
 import net.minecraft.world.level.biome.BiomeResolver
+import net.minecraft.world.level.block.Blocks
+import net.minecraft.world.level.block.Rotation
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraft.world.level.chunk.ChunkAccess
 import net.minecraft.world.level.chunk.status.ChunkStatus
+import net.minecraft.world.level.levelgen.GenerationStep
+import net.minecraft.world.level.levelgen.placement.PlacedFeature
+import net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings
+import net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplate
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
@@ -38,26 +52,63 @@ object ServerSkyIslandManager {
         val spawnedEntityIds: List<UUID>
     )
 
+    private class PendingPlanJob(
+        val playerUuid: UUID,
+        val level: ServerLevel,
+        val center: BlockPos,
+        val cfg: SkyIslandConfig,
+        val future: CompletableFuture<SkyIslandGenerator.IslandPlan?>,
+        val startedNs: Long
+    )
+
     private class ActiveIslandJob(
         val playerUuid: UUID,
         val level: ServerLevel,
         val cfg: SkyIslandConfig,
         val plan: SkyIslandGenerator.IslandPlan,
         val biomeBackups: Map<ChunkPos, List<QuartBackup>>,
-        val isolatedChunkCount: Int
+        val isolatedChunkCount: Int,
+        val startedNs: Long
     ) {
         var cursor = 0
-        val blockBackups = LinkedHashMap<Long, BlockState>(plan.placements.size)
+        var ruinHandled = false
+        var featureAnchorIdx = 0
+        var caveAnchorIdx = 0
+        var featuresPlacedCount = 0
+        var ruinPlacedId: String? = null
+        val blockBackups = LinkedHashMap<Long, BlockState>(plan.placements.size + 1024)
         val spawnedEntityIds = ArrayList<UUID>()
         var lastSyncTick = 0
+        val mcRand: RandomSource = RandomSource.create(plan.seed)
+
+        val surfaceFeatures: List<Holder<PlacedFeature>> by lazy {
+            try {
+                val steps = plan.primaryBiome.value().generationSettings.features()
+                val idx = GenerationStep.Decoration.VEGETAL_DECORATION.ordinal
+                if (idx < steps.size) steps[idx].toList() else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+
+        val oreFeatures: List<Holder<PlacedFeature>> by lazy {
+            try {
+                val steps = plan.primaryBiome.value().generationSettings.features()
+                val idx = GenerationStep.Decoration.UNDERGROUND_ORES.ordinal
+                if (idx < steps.size) steps[idx].toList() else emptyList()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
     }
 
+    private val pendingPlans = HashMap<UUID, PendingPlanJob>()
     private val activeJobs = HashMap<UUID, ActiveIslandJob>()
     private val undoStacks = HashMap<UUID, ArrayDeque<UndoEntry>>()
     private var tickCounter = 0
 
     fun startBuild(player: ServerPlayer, center: BlockPos, rawCfg: SkyIslandConfig) {
-        if (activeJobs.containsKey(player.uuid)) {
+        if (activeJobs.containsKey(player.uuid) || pendingPlans.containsKey(player.uuid)) {
             player.displayClientMessage(Component.translatable("terrapaver.island.msg.already_building"), true)
             return
         }
@@ -66,44 +117,47 @@ object ServerSkyIslandManager {
         val level = player.serverLevel()
         val safeCenter = BlockPos(
             center.x,
-            center.y.coerceIn(level.minBuildHeight + cfg.depth + 4, level.maxBuildHeight - cfg.topRelief - 18),
+            center.y.coerceIn(level.minBuildHeight + cfg.depth + 4, level.maxBuildHeight - cfg.topRelief - 20),
             center.z
         )
 
-        val plan = SkyIslandGenerator.generatePlan(level, safeCenter, cfg)
-        if (plan == null || plan.placements.isEmpty()) {
-            player.displayClientMessage(Component.translatable("terrapaver.island.msg.failed"), true)
-            return
-        }
+        TerraPaverLog.info(
+            "SkyIsland",
+            "Starting async AI plan for ${player.gameProfile.name} at $safeCenter shape=${cfg.shape} biomeMode=${cfg.biomeMode} target=${cfg.targetBiome} R=${cfg.radius} D=${cfg.depth} strictIso=${cfg.strictBiomeIsolation} vanillaFeat=${cfg.useVanillaFeatures} vanillaRuin=${cfg.includeVanillaRuin}"
+        )
 
-        // Apply true biome (with strict 3D vertical isolation!) immediately so foliage/grass/water colors appear cleanly
-        val (biomeBackups, isolatedChunks) = applyIslandBiomes(level, plan, cfg)
-
-        val job = ActiveIslandJob(
+        val future = SkyIslandGenerator.generatePlanAsync(level, safeCenter, cfg)
+        pendingPlans[player.uuid] = PendingPlanJob(
             playerUuid = player.uuid,
             level = level,
+            center = safeCenter,
             cfg = cfg,
-            plan = plan,
-            biomeBackups = biomeBackups,
-            isolatedChunkCount = isolatedChunks
+            future = future,
+            startedNs = System.nanoTime()
         )
-        activeJobs[player.uuid] = job
-
         level.playSound(null, player.x, player.y, player.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.55f, 1.05f)
-        val biomeLoc = plan.primaryBiome.unwrapKey().map { it.location() }.orElse(null)
-        val biomeName = if (biomeLoc != null) {
-            Component.translatable("biome.${biomeLoc.namespace}.${biomeLoc.path}")
-        } else {
-            Component.literal(cfg.targetBiome)
-        }
-        player.displayClientMessage(
-            Component.translatable("terrapaver.island.msg.started", biomeName, plan.placements.size),
-            true
+        sendStatus(
+            player,
+            active = true,
+            phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING,
+            progress = 0.02f,
+            placed = 0,
+            total = 1,
+            biomeId = cfg.targetBiome,
+            isolatedChunks = 0
         )
-        sendStatus(player, active = true, phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING, progress = 0f, placed = 0, total = plan.placements.size, biomeId = biomeLoc?.toString() ?: cfg.targetBiome, isolatedChunks = isolatedChunks)
     }
 
     fun cancelBuild(player: ServerPlayer) {
+        val pending = pendingPlans.remove(player.uuid)
+        if (pending != null) {
+            pending.future.cancel(true)
+            sendStatus(player, active = false, phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_IDLE, progress = 0f, placed = 0, total = 0, biomeId = "", isolatedChunks = 0)
+            player.displayClientMessage(Component.translatable("terrapaver.island.msg.cancelled"), true)
+            TerraPaverLog.info("SkyIsland", "Cancelled pending plan for ${player.gameProfile.name}")
+            return
+        }
+
         val job = activeJobs.remove(player.uuid)
         if (job == null) {
             player.displayClientMessage(Component.translatable("terrapaver.island.msg.none_active"), true)
@@ -115,10 +169,11 @@ object ServerSkyIslandManager {
         val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location().toString() }.orElse(job.cfg.targetBiome)
         sendStatus(player, active = false, phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_IDLE, progress = 0f, placed = job.cursor, total = job.plan.placements.size, biomeId = biomeId, isolatedChunks = job.isolatedChunkCount)
         player.displayClientMessage(Component.translatable("terrapaver.island.msg.cancelled"), true)
+        TerraPaverLog.info("SkyIsland", "Cancelled active build at ${job.cursor}/${job.plan.placements.size}")
     }
 
     fun undoLast(player: ServerPlayer) {
-        if (activeJobs.containsKey(player.uuid)) {
+        if (activeJobs.containsKey(player.uuid) || pendingPlans.containsKey(player.uuid)) {
             cancelBuild(player)
         }
         val stack = undoStacks[player.uuid]
@@ -130,12 +185,10 @@ object ServerSkyIslandManager {
         }
 
         val level = entry.level
-        // Remove spawned wildlife
         for (eid in entry.spawnedEntityIds) {
             level.getEntity(eid)?.discard()
         }
 
-        // Restore blocks in reverse order so fluids/foliage clear cleanly before support blocks
         val entries = entry.blockBackups.entries.toList()
         for (i in entries.indices.reversed()) {
             val (posLong, oldState) = entries[i]
@@ -143,7 +196,6 @@ object ServerSkyIslandManager {
             level.setBlock(pos, oldState, 2)
         }
 
-        // Restore 3D biome quarts
         val sampler = level.chunkSource.randomState().sampler()
         val restoredChunks = ArrayList<ChunkAccess>(entry.biomeBackups.size)
         for ((cPos, list) in entry.biomeBackups) {
@@ -172,39 +224,106 @@ object ServerSkyIslandManager {
         level.playSound(null, player.x, player.y, player.z, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.5f, 0.9f)
         syncState(player)
         player.displayClientMessage(Component.translatable("terrapaver.island.msg.undone", entry.blockBackups.size), true)
+        TerraPaverLog.info("SkyIsland", "Undid island: restored ${entry.blockBackups.size} blocks & ${restoredChunks.size} chunks")
     }
 
     fun tick(server: MinecraftServer) {
         tickCounter++
+
+        // 1. Poll finished async AI terrain plans
+        if (pendingPlans.isNotEmpty()) {
+            val finished = ArrayList<UUID>()
+            for ((uuid, pending) in pendingPlans) {
+                if (!pending.future.isDone) continue
+                finished.add(uuid)
+                val player = server.playerList.getPlayer(uuid)
+                val plan = try {
+                    pending.future.get()
+                } catch (t: Throwable) {
+                    TerraPaverLog.error("SkyIsland", "Async plan threw exception", t)
+                    null
+                }
+                if (plan == null || plan.placements.isEmpty()) {
+                    if (player != null) {
+                        player.displayClientMessage(Component.translatable("terrapaver.island.msg.failed"), true)
+                        syncState(player)
+                    }
+                    continue
+                }
+
+                val (biomeBackups, isolatedChunks) = applyIslandBiomes(pending.level, plan, pending.cfg)
+                val job = ActiveIslandJob(
+                    playerUuid = uuid,
+                    level = pending.level,
+                    cfg = pending.cfg,
+                    plan = plan,
+                    biomeBackups = biomeBackups,
+                    isolatedChunkCount = isolatedChunks,
+                    startedNs = pending.startedNs
+                )
+                activeJobs[uuid] = job
+
+                if (player != null) {
+                    val biomeLoc = plan.primaryBiome.unwrapKey().map { it.location() }.orElse(null)
+                    val biomeName = if (biomeLoc != null) {
+                        Component.translatable("biome.${biomeLoc.namespace}.${biomeLoc.path}")
+                    } else {
+                        Component.literal(pending.cfg.targetBiome)
+                    }
+                    player.displayClientMessage(
+                        Component.translatable("terrapaver.island.msg.started", biomeName, plan.placements.size),
+                        true
+                    )
+                    sendStatus(
+                        player,
+                        active = true,
+                        phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING,
+                        progress = 0.05f,
+                        placed = 0,
+                        total = plan.placements.size,
+                        biomeId = biomeLoc?.toString() ?: pending.cfg.targetBiome,
+                        isolatedChunks = isolatedChunks
+                    )
+                }
+            }
+            for (u in finished) pendingPlans.remove(u)
+        }
+
         if (activeJobs.isEmpty()) return
 
+        // 2. Tick-budgeted block streaming + vanilla structure/feature pass
         val donePlayers = ArrayList<UUID>()
         for ((uuid, job) in activeJobs) {
             val placements = job.plan.placements
-            val total = placements.size
+            val totalBlocks = placements.size
             val budget = job.cfg.buildSpeed
-            var placedThisTick = 0
 
-            while (job.cursor < total && placedThisTick < budget) {
-                val item = placements[job.cursor++]
-                val pos = item.pos
-                val cur = job.level.getBlockState(pos)
-                if (job.cfg.preserveExistingBlocks && !cur.isAir && !cur.canBeReplaced()) {
-                    // Don't overwrite existing player builds unless we placed the block ourselves in Stage 0/1
-                    if (!job.blockBackups.containsKey(pos.asLong())) {
-                        continue
+            if (job.cursor < totalBlocks) {
+                var placedThisTick = 0
+                while (job.cursor < totalBlocks && placedThisTick < budget) {
+                    val item = placements[job.cursor++]
+                    val pos = BlockPos.of(item.posLong)
+                    val cur = job.level.getBlockState(pos)
+                    if (job.cfg.preserveExistingBlocks && !cur.isAir && !cur.canBeReplaced()) {
+                        if (!job.blockBackups.containsKey(item.posLong)) {
+                            continue
+                        }
                     }
+                    job.blockBackups.putIfAbsent(item.posLong, cur)
+                    job.level.setBlock(pos, item.state, 2)
+                    placedThisTick++
                 }
-                job.blockBackups.putIfAbsent(pos.asLong(), cur)
-                job.level.setBlock(pos, item.state, 2)
-                placedThisTick++
-            }
-
-            val player = server.playerList.getPlayer(uuid)
-            val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location().toString() }.orElse(job.cfg.targetBiome)
-
-            if (job.cursor >= total) {
-                // Spawn biome wildlife on finished island
+            } else if (!job.ruinHandled) {
+                job.ruinHandled = true
+                if (job.cfg.includeVanillaRuin && job.plan.ruinSite != null) {
+                    job.ruinPlacedId = placeVanillaRuin(job)
+                }
+            } else if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
+                (job.featureAnchorIdx < job.plan.featureAnchors.size || (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
+            ) {
+                runVanillaFeatureBudget(job)
+            } else {
+                // Finished all stages: spawn biome wildlife and finalize!
                 for ((spawnPos, entityType) in job.plan.wildlifeSpawns) {
                     val ent = entityType.create(job.level) ?: continue
                     ent.moveTo(spawnPos.x + 0.5, spawnPos.y.toDouble(), spawnPos.z + 0.5, job.level.random.nextFloat() * 360f, 0f)
@@ -220,6 +339,14 @@ object ServerSkyIslandManager {
                 pushUndo(uuid, UndoEntry(job.level, job.blockBackups, job.biomeBackups, job.spawnedEntityIds))
                 donePlayers.add(uuid)
 
+                val totalMs = max(1L, (System.nanoTime() - job.startedNs) / 1_000_000L)
+                val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location().toString() }.orElse(job.cfg.targetBiome)
+                TerraPaverLog.info(
+                    "SkyIsland",
+                    "Completed island in ${totalMs}ms: seed=${job.plan.seed} biome=$biomeId blocks=${job.blockBackups.size} isolatedChunks=${job.isolatedChunkCount} vanillaFeatures=${job.featuresPlacedCount} ruin=${job.ruinPlacedId ?: "none"} wildlife=${job.spawnedEntityIds.size}"
+                )
+
+                val player = server.playerList.getPlayer(uuid)
                 if (player != null) {
                     job.level.playSound(null, player.x, player.y, player.z, SoundEvents.PLAYER_LEVELUP, SoundSource.PLAYERS, 0.45f, 1.3f)
                     sendStatus(
@@ -228,7 +355,7 @@ object ServerSkyIslandManager {
                         phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_DONE,
                         progress = 1f,
                         placed = job.blockBackups.size,
-                        total = total,
+                        total = max(totalBlocks, job.blockBackups.size),
                         biomeId = biomeId,
                         isolatedChunks = job.isolatedChunkCount
                     )
@@ -242,23 +369,264 @@ object ServerSkyIslandManager {
                         true
                     )
                 }
-            } else if (player != null && tickCounter - job.lastSyncTick >= 3) {
+                continue
+            }
+
+            val player = server.playerList.getPlayer(uuid)
+            if (player != null && tickCounter - job.lastSyncTick >= 3) {
                 job.lastSyncTick = tickCounter
+                val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location().toString() }.orElse(job.cfg.targetBiome)
+                val featTotal = if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora) job.plan.featureAnchors.size else 0
+                val totalWork = max(1, totalBlocks + featTotal)
+                val doneWork = job.cursor + job.featureAnchorIdx
                 sendStatus(
                     player,
                     active = true,
                     phase = TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING,
-                    progress = (job.cursor.toFloat() / total.toFloat()).coerceIn(0f, 1f),
-                    placed = job.cursor,
-                    total = total,
+                    progress = (doneWork.toFloat() / totalWork.toFloat()).coerceIn(0f, 0.99f),
+                    placed = job.blockBackups.size,
+                    total = totalWork,
                     biomeId = biomeId,
                     isolatedChunks = job.isolatedChunkCount
                 )
             }
         }
 
-        for (u in donePlayers) {
-            activeJobs.remove(u)
+        for (u in donePlayers) activeJobs.remove(u)
+    }
+
+    private fun runVanillaFeatureBudget(job: ActiveIslandJob) {
+        val level = job.level
+        val gen = level.chunkSource.generator
+        val deadlineNs = System.nanoTime() + 3_500_000L // Hard 3.5 ms tick cap so server TPS never dips!
+        var attempts = 0
+
+        // Ore / geode features inside thick interior
+        while (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size && attempts < 4 && System.nanoTime() < deadlineNs) {
+            val anchor = job.plan.caveAnchors[job.caveAnchorIdx++]
+            attempts++
+            val list = job.oreFeatures
+            if (list.isNotEmpty()) {
+                val feat = list[job.mcRand.nextInt(list.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 5, ryDown = 4, ryUp = 5)) {
+                    job.featuresPlacedCount++
+                }
+            }
+        }
+
+        // Surface vegetation / tree / mushroom / chorus / flower features
+        while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
+            val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
+            attempts++
+            val list = job.surfaceFeatures
+            if (list.isEmpty()) continue
+            // Try up to 2 random features from the biome's vegetation palette on this anchor
+            for (tryIdx in 0 until 2) {
+                val feat = list[job.mcRand.nextInt(list.size)]
+                if (placeFeatureGuarded(job, feat, anchor, rx = 6, ryDown = 2, ryUp = 16)) {
+                    job.featuresPlacedCount++
+                    break
+                }
+            }
+        }
+    }
+
+    private fun placeFeatureGuarded(
+        job: ActiveIslandJob,
+        featureHolder: Holder<PlacedFeature>,
+        anchor: BlockPos,
+        rx: Int,
+        ryDown: Int,
+        ryUp: Int
+    ): Boolean {
+        val level = job.level
+        val minY = max(level.minBuildHeight + 1, anchor.y - ryDown)
+        val maxY = min(level.maxBuildHeight - 2, anchor.y + ryUp)
+
+        // Snapshot pre-feature blocks inside bounded box so we can guard against downward leaks AND support full Undo!
+        val before = HashMap<Long, BlockState>(256)
+        val mut = BlockPos.MutableBlockPos()
+        for (x in (anchor.x - rx)..(anchor.x + rx)) {
+            for (z in (anchor.z - rx)..(anchor.z + rx)) {
+                val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(x, z)]
+                val lo = if (env != null) max(minY, env.minY) else minY
+                for (y in lo..maxY) {
+                    mut.set(x, y, z)
+                    before[mut.asLong()] = level.getBlockState(mut)
+                }
+            }
+        }
+
+        val placed = try {
+            featureHolder.value().place(level, level.chunkSource.generator, job.mcRand, anchor)
+        } catch (t: Throwable) {
+            TerraPaverLog.warn("VanillaFeature", "Feature ${featureHolder.unwrapKey().orElse(null)?.location()} failed safely: ${t.message}")
+            false
+        }
+
+        if (!placed) return false
+
+        // Record valid changes into Undo stack & revert anything that leaked outside island footprint or below underside
+        for ((posLong, oldState) in before) {
+            val pos = BlockPos.of(posLong)
+            val newState = level.getBlockState(pos)
+            if (newState == oldState) continue
+            val env = job.plan.columnEnvelopes[SkyIslandGenerator.packXZ(pos.x, pos.z)]
+            val distFromCenter = hypot((pos.x - job.plan.origin.x).toDouble(), (pos.z - job.plan.origin.z).toDouble())
+            val outOfBounds = (env == null && distFromCenter > job.plan.radius + 4.0) ||
+                (env != null && pos.y < env.minY) ||
+                (env == null && pos.y < job.plan.origin.y - 2)
+            if (outOfBounds) {
+                level.setBlock(pos, oldState, 2)
+            } else {
+                job.blockBackups.putIfAbsent(posLong, oldState)
+            }
+        }
+        return true
+    }
+
+    private fun placeVanillaRuin(job: ActiveIslandJob): String? {
+        val site = job.plan.ruinSite ?: return null
+        val level = job.level
+        val mgr = level.structureManager
+        val biomeId = job.plan.primaryBiome.unwrapKey().map { it.location() }.orElse(ResourceLocation.withDefaultNamespace("plains"))
+        val bPath = biomeId.path
+
+        val wantedTags = buildRuinSearchTokens(bPath, job.cfg.vanillaRuinMode)
+        val candidates = try {
+            mgr.listTemplates()
+                .filter { rl ->
+                    val p = rl.path
+                    wantedTags.any { tok -> p.contains(tok) } &&
+                        !p.contains("bridge") && !p.contains("street") && !p.contains("road") &&
+                        !p.contains("terminator") && !p.contains("zombie")
+                }
+                .limit(240)
+                .toList()
+        } catch (t: Throwable) {
+            TerraPaverLog.warn("VanillaRuin", "listTemplates failed: ${t.message}")
+            emptyList()
+        }
+
+        val rot = Rotation.getRandom(job.mcRand)
+        var chosenId: ResourceLocation? = null
+        var chosenTemplate: StructureTemplate? = null
+
+        val shuffled = candidates.shuffled(kotlin.random.Random(job.plan.seed + 909L))
+        for (rl in shuffled) {
+            val tpl = mgr.get(rl).orElse(null) ?: continue
+            val sz = tpl.getSize(rot)
+            if (sz.x in 3..site.maxFootprint && sz.z in 3..site.maxFootprint && sz.y in 2..22) {
+                chosenId = rl
+                chosenTemplate = tpl
+                break
+            }
+        }
+
+        if (chosenTemplate == null || chosenId == null) {
+            TerraPaverLog.info("VanillaRuin", "No fitting vanilla template found for $biomeId (mode=${job.cfg.vanillaRuinMode}, maxFoot=${site.maxFootprint})")
+            return null
+        }
+
+        val size = chosenTemplate.getSize(rot)
+        val startX = site.anchorTop.x - size.x / 2
+        val startZ = site.anchorTop.z - size.z / 2
+        val startY = site.anchorTop.y + 1
+        val originPos = BlockPos(startX, startY, startZ)
+
+        // Sculpt solid natural foundation pad under the vanilla ruin so no corner floats in mid-air
+        for (dx in -1..size.x) {
+            for (dz in -1..size.z) {
+                val wx = startX + dx
+                val wz = startZ + dz
+                val surfaceY = site.anchorTop.y
+                for (dy in 0..4) {
+                    val fp = BlockPos(wx, surfaceY - dy, wz)
+                    val cur = level.getBlockState(fp)
+                    job.blockBackups.putIfAbsent(fp.asLong(), cur)
+                    level.setBlock(fp, if (dy == 0) site.padMaterial else site.baseRock, 2)
+                }
+                // Clear space above pad before placing
+                for (cy in 1..min(22, size.y + 2)) {
+                    val ap = BlockPos(wx, surfaceY + cy, wz)
+                    val cur = level.getBlockState(ap)
+                    if (!cur.isAir) {
+                        job.blockBackups.putIfAbsent(ap.asLong(), cur)
+                        level.setBlock(ap, Blocks.AIR.defaultBlockState(), 2)
+                    }
+                }
+            }
+        }
+
+        // Snapshot exact volume before StructureTemplate places blocks
+        val before = HashMap<Long, BlockState>(size.x * size.y * size.z + 32)
+        val mut = BlockPos.MutableBlockPos()
+        for (dx in 0 until size.x) {
+            for (dy in 0 until size.y) {
+                for (dz in 0 until size.z) {
+                    mut.set(originPos.x + dx, originPos.y + dy, originPos.z + dz)
+                    before[mut.asLong()] = level.getBlockState(mut)
+                }
+            }
+        }
+
+        val settings = StructurePlaceSettings()
+            .setRotation(rot)
+            .setIgnoreEntities(false)
+            .addProcessor(BlockIgnoreProcessor.STRUCTURE_AND_AIR)
+
+        val ok = try {
+            chosenTemplate.placeInWorld(level, originPos, originPos, settings, job.mcRand, 2)
+        } catch (t: Throwable) {
+            TerraPaverLog.error("VanillaRuin", "Failed placing $chosenId", t)
+            false
+        }
+
+        if (ok) {
+            for ((posLong, oldState) in before) {
+                val pos = BlockPos.of(posLong)
+                if (level.getBlockState(pos) != oldState) {
+                    job.blockBackups.putIfAbsent(posLong, oldState)
+                }
+            }
+            TerraPaverLog.info("VanillaRuin", "Placed vanilla ruin $chosenId (${size.x}x${size.y}x${size.z}) at $originPos")
+            return chosenId.toString()
+        }
+        return null
+    }
+
+    private fun buildRuinSearchTokens(biomePath: String, mode: SkyVanillaRuinMode): List<String> {
+        return when (mode) {
+            SkyVanillaRuinMode.RUINED_PORTAL -> listOf("ruined_portal/")
+            SkyVanillaRuinMode.VILLAGE_HOUSE -> when {
+                biomePath.contains("desert") -> listOf("village/desert/houses/")
+                biomePath.contains("snow") || biomePath.contains("frozen") || biomePath.contains("ice") -> listOf("village/snowy/houses/")
+                biomePath.contains("taiga") || biomePath.contains("grove") -> listOf("village/taiga/houses/")
+                biomePath.contains("savanna") -> listOf("village/savanna/houses/")
+                else -> listOf("village/plains/houses/")
+            }
+            SkyVanillaRuinMode.TEMPLE_OUTPOST -> when {
+                biomePath.contains("desert") -> listOf("desert_pyramid", "pillager_outpost/")
+                biomePath.contains("jungle") -> listOf("jungle_pyramid", "pillager_outpost/")
+                biomePath.contains("snow") || biomePath.contains("ice") -> listOf("igloo/top", "pillager_outpost/")
+                biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "pillager_outpost/")
+                else -> listOf("pillager_outpost/watchtower", "pillager_outpost/feature_")
+            }
+            SkyVanillaRuinMode.TRAIL_RUINS -> listOf("trail_ruins/")
+            SkyVanillaRuinMode.AUTO_MATCH -> when {
+                biomePath.contains("desert") -> listOf("village/desert/houses/", "ruined_portal/")
+                biomePath.contains("snow") || biomePath.contains("frozen") || biomePath.contains("ice") || biomePath.contains("peaks") ->
+                    listOf("igloo/top", "village/snowy/houses/", "pillager_outpost/feature_")
+                biomePath.contains("jungle") -> listOf("trail_ruins/", "ruined_portal/")
+                biomePath.contains("swamp") || biomePath.contains("mangrove") -> listOf("swamp_hut", "trail_ruins/")
+                biomePath.contains("taiga") || biomePath.contains("grove") -> listOf("village/taiga/houses/", "trail_ruins/")
+                biomePath.contains("savanna") -> listOf("village/savanna/houses/", "ruined_portal/")
+                biomePath.contains("crimson") || biomePath.contains("warped") || biomePath.contains("nether") || biomePath.contains("basalt") ->
+                    listOf("nether_fossils/", "ruined_portal/")
+                biomePath.contains("end") && !biomePath.contains("meadow") -> listOf("end_city/ship", "end_city/tower", "end_city/bridge_end")
+                biomePath.contains("deep_dark") -> listOf("ancient_city/structures/", "ruined_portal/")
+                else -> listOf("village/plains/houses/", "trail_ruins/", "ruined_portal/")
+            }
         }
     }
 
@@ -301,7 +669,6 @@ object ServerSkyIslandManager {
                     val qMinY = QuartPos.toBlock(qy)
                     val qMinZ = QuartPos.toBlock(qz)
 
-                    // Check the 4x4 block column footprint of this quart cell
                     var localMinBot = Int.MAX_VALUE
                     var localMaxTop = Int.MIN_VALUE
                     var secVotes = 0
@@ -319,19 +686,10 @@ object ServerSkyIslandManager {
 
                     if (hits == 0) return@BiomeResolver existing
 
-                    // CRITICAL VERTICAL ISOLATION:
-                    // In strict mode, ONLY quarts whose bottom boundary (qMinY = 4*qy) is AT OR ABOVE
-                    // the island's rock underside get the island biome, ensuring ZERO pollution below!
-                    val allowedLoY = if (cfg.strictBiomeIsolation) {
-                        localMinBot
-                    } else {
-                        plan.minY
-                    }
-                    val allowedHiY = if (cfg.strictBiomeIsolation) {
-                        localMaxTop + cfg.islandSkyBiomePadding
-                    } else {
-                        plan.maxY + cfg.islandSkyBiomePadding
-                    }
+                    // STRICT VERTICAL ISOLATION + VANILLA NATIVE CHUNK PERSISTENCE:
+                    // Quarts with qMinY < localMinBot remain 100% untouched so ground biomes below NEVER get polluted!
+                    val allowedLoY = if (cfg.strictBiomeIsolation) localMinBot else plan.minY
+                    val allowedHiY = if (cfg.strictBiomeIsolation) localMaxTop + cfg.islandSkyBiomePadding else plan.maxY + cfg.islandSkyBiomePadding
 
                     if (qMinY < allowedLoY || qMinY > allowedHiY) {
                         return@BiomeResolver existing
@@ -346,6 +704,7 @@ object ServerSkyIslandManager {
 
                 chunk.fillBiomesFromNoise(resolver, sampler)
                 if (backups.isNotEmpty()) {
+                    // Direct vanilla LevelChunk biome palette save: persists permanently even if TerraPaver is uninstalled!
                     chunk.setUnsaved(true)
                     modifiedChunks.add(chunk)
                     chunkBackups[ChunkPos(cx, cz)] = backups
@@ -361,13 +720,15 @@ object ServerSkyIslandManager {
 
     fun syncState(player: ServerPlayer) {
         val job = activeJobs[player.uuid]
-        val biomeId = job?.plan?.primaryBiome?.unwrapKey()?.map { it.location().toString() }?.orElse(job.cfg.targetBiome) ?: ""
+        val pending = pendingPlans[player.uuid]
+        val biomeId = job?.plan?.primaryBiome?.unwrapKey()?.map { it.location().toString() }?.orElse(job.cfg.targetBiome)
+            ?: pending?.cfg?.targetBiome ?: ""
         sendStatus(
             player = player,
-            active = job != null,
-            phase = if (job != null) TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING else TerraPaverNet.S2CSkyIslandStatus.PHASE_IDLE,
+            active = job != null || pending != null,
+            phase = if (job != null || pending != null) TerraPaverNet.S2CSkyIslandStatus.PHASE_BUILDING else TerraPaverNet.S2CSkyIslandStatus.PHASE_IDLE,
             progress = if (job != null) (job.cursor.toFloat() / max(1, job.plan.placements.size)) else 0f,
-            placed = job?.cursor ?: 0,
+            placed = job?.blockBackups?.size ?: 0,
             total = job?.plan?.placements?.size ?: 0,
             biomeId = biomeId,
             isolatedChunks = job?.isolatedChunkCount ?: 0
@@ -401,10 +762,13 @@ object ServerSkyIslandManager {
     }
 
     fun onDisconnect(player: ServerPlayer) {
+        pendingPlans.remove(player.uuid)?.future?.cancel(true)
         activeJobs.remove(player.uuid)
     }
 
     fun shutdown(@Suppress("UNUSED_PARAMETER") server: MinecraftServer) {
+        for (p in pendingPlans.values) p.future.cancel(true)
+        pendingPlans.clear()
         activeJobs.clear()
         undoStacks.clear()
     }

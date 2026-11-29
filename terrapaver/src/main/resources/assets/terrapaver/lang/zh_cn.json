@@ -227,7 +227,7 @@
   "terrapaver.biome.msg.cleared": "已清空区域框选。",
   "terrapaver.biome.msg.invalid_biome": "未知的生物群系 ID: %s",
   "terrapaver.biome.msg.applied": "已替换为 %s（约 %d 格 / %d 个区块，耗时 %d ms）！",
-  "terrapaver.biome.msg.surface_only": "已为 %s 适配 %d 个地表/积雪方块（耗时 %d ms）！",
+  "terrapaver.biome.msg.surface_only": "已为 %2$s 适配 %1$d 个地表/积雪方块（耗时 %3$d ms）！",
   "terrapaver.biome.msg.already_target": "该区域已是目标生物群系（已检查 %d 个区块，无需重复修改）。",
   "terrapaver.biome.msg.filtered_zero": "0 格匹配源群系过滤「%s」— 请检查[维度高度]页过滤开关！",
   "terrapaver.biome.msg.y_empty": "当前 Y 轴范围 [%d..%d] 未命中有效高度层 — 请调整[维度高度]！",
@@ -338,5 +338,19 @@
   "terrapaver.island.msg.nothing_undo": "没有可撤销的空岛记录。",
   "terrapaver.island.msg.undone": "已完整拆除空岛（还原 %d 个方块及原始群系）！",
   "terrapaver.island.msg.completed_isolated": "空岛生成完毕（%d 个方块）！已对 %d 个区块启用严格垂直群系隔离，下方地面群系零污染。",
-  "terrapaver.island.msg.completed": "空岛生成完毕（%d 个方块，涉及 %d 个区块）！"
+  "terrapaver.island.msg.completed": "空岛生成完毕（%d 个方块，涉及 %d 个区块）！",
+
+  "terrapaver.island.vruin.auto": "自动匹配遗迹",
+  "terrapaver.island.vruin.village": "原版村庄民居",
+  "terrapaver.island.vruin.portal": "废弃传送门",
+  "terrapaver.island.vruin.temple": "神庙 / 哨站",
+  "terrapaver.island.vruin.trail": "古迹废墟",
+  "terrapaver.island.opt.vanilla_features": "原版生态逻辑 AI（调用真实原版/模组树木花草矿脉）",
+  "terrapaver.island.section.vanilla_ruin": "原版对应群系遗迹与结构",
+  "terrapaver.island.opt.include_vanilla_ruin": "生成与当前群系匹配的真实原版遗迹",
+  "terrapaver.island.spec.ruin": "建筑",
+  "terrapaver.island.persist_note": "原生区块直写 · 卸载模组后永久保留",
+
+  "terrapaver.log.header": "[TerraPaver] 最近 %d 条诊断日志：",
+  "terrapaver.log.dumped": "[TerraPaver] 完整诊断报告已导出至：%s"
 }

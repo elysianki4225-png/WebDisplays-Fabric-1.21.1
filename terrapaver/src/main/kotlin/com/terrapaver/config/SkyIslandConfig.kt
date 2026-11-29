@@ -34,6 +34,14 @@ enum class SkyStructureType(val key: String) {
     TOWER("terrapaver.island.struct.tower")
 }
 
+enum class SkyVanillaRuinMode(val key: String) {
+    AUTO_MATCH("terrapaver.island.vruin.auto"),
+    VILLAGE_HOUSE("terrapaver.island.vruin.village"),
+    RUINED_PORTAL("terrapaver.island.vruin.portal"),
+    TEMPLE_OUTPOST("terrapaver.island.vruin.temple"),
+    TRAIL_RUINS("terrapaver.island.vruin.trail")
+}
+
 data class SkyIslandConfig(
     var biomeMode: SkyBiomeMode = SkyBiomeMode.SELECTED,
     var targetBiome: String = "minecraft:cherry_grove",
@@ -50,6 +58,9 @@ data class SkyIslandConfig(
     var strictBiomeIsolation: Boolean = true,
     var islandSkyBiomePadding: Int = 22,
     var preserveExistingBlocks: Boolean = true,
+    var useVanillaFeatures: Boolean = true,
+    var includeVanillaRuin: Boolean = true,
+    var vanillaRuinMode: SkyVanillaRuinMode = SkyVanillaRuinMode.AUTO_MATCH,
     var generateTreesAndFlora: Boolean = true,
     var generateWaterFeature: Boolean = true,
     var skyWaterfall: Boolean = true,
@@ -60,7 +71,7 @@ data class SkyIslandConfig(
     var generateBridges: Boolean = true,
     var structureType: SkyStructureType = SkyStructureType.SHRINE,
     var spawnWildlife: Boolean = true,
-    var buildSpeed: Int = 700,
+    var buildSpeed: Int = 850,
     var favoriteBiomes: MutableList<String> = mutableListOf(
         "minecraft:cherry_grove",
         "minecraft:meadow",
@@ -83,17 +94,19 @@ data class SkyIslandConfig(
         @Suppress("USELESS_ELVIS")
         c.structureType = c.structureType ?: SkyStructureType.SHRINE
         @Suppress("USELESS_ELVIS")
+        c.vanillaRuinMode = c.vanillaRuinMode ?: SkyVanillaRuinMode.AUTO_MATCH
+        @Suppress("USELESS_ELVIS")
         c.targetBiome = (c.targetBiome ?: "minecraft:cherry_grove").trim().ifEmpty { "minecraft:cherry_grove" }
         @Suppress("USELESS_ELVIS")
         c.secondaryBiome = (c.secondaryBiome ?: "minecraft:meadow").trim().ifEmpty { "minecraft:meadow" }
 
         c.radius = c.radius.coerceIn(8, 64)
-        c.depth = c.depth.coerceIn(10, 64)
-        c.topRelief = c.topRelief.coerceIn(2, 28)
+        c.depth = c.depth.coerceIn(8, 72)
+        c.topRelief = c.topRelief.coerceIn(2, 32)
         c.roughness = c.roughness.coerceIn(10, 100)
-        c.altitudeOffset = c.altitudeOffset.coerceIn(12, 160)
-        c.islandSkyBiomePadding = c.islandSkyBiomePadding.coerceIn(4, 48)
-        c.buildSpeed = c.buildSpeed.coerceIn(150, 2500)
+        c.altitudeOffset = c.altitudeOffset.coerceIn(8, 180)
+        c.islandSkyBiomePadding = c.islandSkyBiomePadding.coerceIn(0, 48)
+        c.buildSpeed = c.buildSpeed.coerceIn(150, 3000)
         return c
     }
 

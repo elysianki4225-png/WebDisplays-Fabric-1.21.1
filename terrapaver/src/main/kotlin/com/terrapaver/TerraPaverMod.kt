@@ -9,6 +9,7 @@ import com.terrapaver.item.ItemBiomeEditor
 import com.terrapaver.item.ItemPavingSurveyor
 import com.terrapaver.item.ItemSkyIslandBuilder
 import com.terrapaver.network.TerraPaverNet
+import com.terrapaver.util.TerraPaverLog
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
@@ -74,6 +75,7 @@ object TerraPaverMod : ModInitializer {
         )
 
         TerraPaverNet.registerPayloadsAndServerReceivers()
+        TerraPaverLog.info("Core", "TerraPaver initialized (PavingSurveyor, BiomeEditor, SkyIslandBuilder)")
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
             ServerPavingManager.tick(server)
@@ -186,6 +188,22 @@ object TerraPaverMod : ModInitializer {
                             })
                             .then(Commands.literal("cancel").executes { ctx ->
                                 ServerSkyIslandManager.cancelBuild(ctx.source.playerOrException)
+                                1
+                            })
+                    )
+                    .then(
+                        Commands.literal("log")
+                            .executes { ctx ->
+                                val lines = TerraPaverLog.recentLines(10)
+                                ctx.source.sendSuccess({ Component.translatable("terrapaver.log.header", lines.size) }, false)
+                                for (l in lines) {
+                                    ctx.source.sendSuccess({ Component.literal(l) }, false)
+                                }
+                                1
+                            }
+                            .then(Commands.literal("dump").executes { ctx ->
+                                val path = TerraPaverLog.dumpReport(ctx.source.server)
+                                ctx.source.sendSuccess({ Component.translatable("terrapaver.log.dumped", path.toString()) }, false)
                                 1
                             })
                     )
