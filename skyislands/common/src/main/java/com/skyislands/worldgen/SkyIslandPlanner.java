@@ -1,6 +1,5 @@
 package com.skyislands.worldgen;
 
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -46,9 +45,13 @@ public final class SkyIslandPlanner {
     public static final int CELL_CHUNKS = 8;
     public static final int CELL_BLOCKS = CELL_CHUNKS * 16; // 128x128 macro cell
     private static final int ORIGIN_PAD = 128; // fits dx, dz in [0..255]
-    private static final boolean HAS_BETTER_END = FabricLoader.getInstance().isModLoaded("betterend");
+    private static final ResourceLocation BETTER_END_MARKER = ResourceLocation.fromNamespaceAndPath("betterend", "end_moss");
 
     private SkyIslandPlanner() {}
+
+    private static boolean hasBetterEnd() {
+        return BuiltInRegistries.BLOCK.containsKey(BETTER_END_MARKER);
+    }
 
     public enum Shape {
         CLASSIC_CRAG,
@@ -340,7 +343,7 @@ public final class SkyIslandPlanner {
     ) {}
 
     private static BlockState stateOr(String modId, String path, BlockState fallback) {
-        if ("betterend".equals(modId) && !HAS_BETTER_END) return fallback;
+        if ("betterend".equals(modId) && !hasBetterEnd()) return fallback;
         ResourceLocation id = ResourceLocation.tryBuild(modId, path);
         if (id == null) return fallback;
         return BuiltInRegistries.BLOCK.getOptional(id).map(Block::defaultBlockState).orElse(fallback);
@@ -519,18 +522,19 @@ public final class SkyIslandPlanner {
                 false, true, false, false, false, false, false, 1.0
             );
             case END_HIGHLANDS -> {
+                boolean betterEnd = hasBetterEnd();
                 BlockState endStone = Blocks.END_STONE.defaultBlockState();
                 String[] beMosses = new String[] { "end_moss", "amber_moss", "crystal_moss", "chorus_nylium", "pink_moss" };
-                BlockState top = HAS_BETTER_END
+                BlockState top = betterEnd
                     ? stateOr("betterend", beMosses[rng.nextInt(beMosses.length)], endStone)
                     : endStone;
                 yield new Palette(
                     top, endStone, endStone, endStone,
-                    HAS_BETTER_END ? stateOr("betterend", "flavolite", endStone) : endStone,
+                    betterEnd ? stateOr("betterend", "flavolite", endStone) : endStone,
                     endStone,
                     new BlockState[] {
-                        HAS_BETTER_END ? stateOr("betterend", "ender_ore", endStone) : endStone,
-                        HAS_BETTER_END ? stateOr("betterend", "amber_ore", endStone) : endStone
+                        betterEnd ? stateOr("betterend", "ender_ore", endStone) : endStone,
+                        betterEnd ? stateOr("betterend", "amber_ore", endStone) : endStone
                     },
                     Blocks.CHORUS_PLANT.defaultBlockState(),
                     Blocks.CHORUS_FLOWER.defaultBlockState(),

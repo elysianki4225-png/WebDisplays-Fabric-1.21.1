@@ -1,0 +1,63 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.149'
+}
+
+group = maven_group
+version = mod_version
+base {
+    archivesName = archives_base_name
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+    withSourcesJar()
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir '../common/src/main/java'
+        }
+        resources {
+            srcDir '../common/src/main/resources'
+        }
+    }
+}
+
+neoForge {
+    version = project.neo_version
+
+    mods {
+        skyislands {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+compileJava {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand version: project.version
+    }
+}
+
+jar {
+    from('../LICENSE') {
+        rename { "${it}_${archives_base_name}" }
+    }
+    manifest {
+        attributes(
+                'Implementation-Title': 'SkyIslands',
+                'Implementation-Vendor': 'SkyIslands Contributors',
+                'Implementation-Version': project.version
+        )
+    }
+}

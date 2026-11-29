@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[52,)"
+license="MIT"
+
+[[mods]]
+modId="skyislands"
+version="%version%"
+displayName="Sky Islands"
+authors="TerraPaver Contributors"
+description='''
+High-performance procedural floating sky islands across the world.
+'''
+
+[[dependencies.skyislands]]
+modId="forge"
+mandatory=true
+versionRange="[52,)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.skyislands]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.21.1,1.22)"
+ordering="NONE"
+side="BOTH"
