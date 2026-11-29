@@ -647,11 +647,7 @@ object SkyIslandGenerator {
             }
         }
 
-        if (cfg.shape == SkyIslandShape.SKY_RING) {
-            safeDecor("ringCore") { buildFloatingRingCore(center, prof1, stage0, stage1) }
-        }
-
-        // Ruins & bridges are disabled per user request; keep empty footprints
+        // Ruins, bridges, & artificial ring cores are disabled per user request; keep pure natural terrain
         val structFootprint = HashSet<Long>()
         val ruinSites = emptyList<RuinSite>()
         val fallbackRuin0 = LinkedHashMap<BlockPos, BlockState>()
@@ -1960,7 +1956,7 @@ object SkyIslandGenerator {
                 Blocks.ORANGE_STAINED_GLASS.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                listOf(Blocks.FIRE.defaultBlockState()),
+                emptyList(),
                 listOf(Blocks.RED_MUSHROOM.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState()),
                 Blocks.NETHER_BRICKS.defaultBlockState(),
                 Blocks.GLOWSTONE.defaultBlockState(),
@@ -1984,7 +1980,7 @@ object SkyIslandGenerator {
                 Blocks.CYAN_STAINED_GLASS.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
                 Blocks.POINTED_DRIPSTONE.defaultBlockState(),
-                listOf(Blocks.SOUL_FIRE.defaultBlockState()),
+                emptyList(),
                 emptyList(),
                 Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState(),
                 Blocks.BONE_BLOCK.defaultBlockState(),
@@ -2955,7 +2951,7 @@ object SkyIslandGenerator {
                 BiomeArchetype.DESERT, BiomeArchetype.SAVANNA, BiomeArchetype.WINDSWEPT_SAVANNA,
                 BiomeArchetype.WOODED_BADLANDS, BiomeArchetype.END, BiomeArchetype.DRIPSTONE_CAVE,
                 BiomeArchetype.NETHER_SOUL_VALLEY -> 0.018
-                BiomeArchetype.THE_VOID, BiomeArchetype.BEACH -> 0.0
+                BiomeArchetype.THE_VOID, BiomeArchetype.BEACH, BiomeArchetype.NETHER_WASTES -> 0.0
                 else -> 0.016
             }
 
@@ -2967,6 +2963,7 @@ object SkyIslandGenerator {
         }
 
         // Pass 2: Place snow drifts & clustered flora ONLY into clean empty surface cells
+        val fireSpots = ArrayList<Pair<Int, Int>>()
         for (key in keys) {
             if (structFootprint.contains(key) || treeTrunkSpots.contains(key)) continue
             val wx = (key shr 32).toInt()
@@ -2990,6 +2987,23 @@ object SkyIslandGenerator {
                     stage2[p1] = Blocks.SNOW.defaultBlockState().setValue(SnowLayerBlock.LAYERS, layers)
                 }
                 continue
+            }
+
+            if ((prof.archetype == BiomeArchetype.NETHER_WASTES || prof.archetype == BiomeArchetype.NETHER_SOUL_VALLEY) &&
+                fireSpots.size < 2 &&
+                rng.nextDouble() < 0.008 &&
+                fireSpots.none { (fx, fz) -> hypot((wx - fx).toDouble(), (wz - fz).toDouble()) < 9.0 }
+            ) {
+                val fireState = if (prof.archetype == BiomeArchetype.NETHER_SOUL_VALLEY) {
+                    Blocks.SOUL_FIRE.defaultBlockState()
+                } else {
+                    Blocks.FIRE.defaultBlockState()
+                }
+                if (isValidFloraSupport(groundState, fireState)) {
+                    stage2[p1] = fireState
+                    fireSpots.add(wx to wz)
+                    continue
+                }
             }
 
             val clusterThreshold = when (prof.archetype) {
@@ -3182,10 +3196,13 @@ object SkyIslandGenerator {
                 for (y in 0 until h) stage2[base.above(y)] = Blocks.BONE_BLOCK.defaultBlockState()
                 stage2[base.offset(1, h - 1, 0)] = Blocks.BONE_BLOCK.defaultBlockState()
             }
-            BiomeArchetype.NETHER_WASTES, BiomeArchetype.NETHER_BASALT -> {
-                stage2[base] = Blocks.GLOWSTONE.defaultBlockState()
-                stage2[base.above()] = Blocks.MAGMA_BLOCK.defaultBlockState()
+            BiomeArchetype.NETHER_BASALT -> {
+                val h = rng.nextInt(2, 6)
+                for (y in 0 until h) {
+                    stage2[base.above(y)] = Blocks.BASALT.defaultBlockState()
+                }
             }
+            BiomeArchetype.NETHER_WASTES -> {}
             BiomeArchetype.DRIPSTONE_CAVE -> {
                 val h = rng.nextInt(2, 5)
                 for (y in 0 until h) {
