@@ -963,7 +963,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         if (fillW > 0) {
             M3Draw.fillRoundedRect(g, trackX, trackY, fillW.coerceAtLeast(4), trackH, 3, t.primary)
         }
-        val thumbX = trackX + fillW
+        val thumbX = (trackX + fillW).coerceIn(trackX + 6, trackX + trackW - 6)
         M3Draw.fillCircle(g, thumbX, trackY + 3, 6, t.primary)
         M3Draw.fillCircle(g, thumbX, trackY + 3, 3, t.onPrimary)
 
@@ -1025,7 +1025,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         }
 
         for (s in sliderRegions) {
-            if (my in contentY..(contentY + contentH) && mx in s.x..(s.x + s.w) && my in s.y..(s.y + s.h)) {
+            if (my in contentY..(contentY + contentH) && mx in (s.x - 6)..(s.x + s.w + 6) && my in s.y..(s.y + s.h)) {
                 draggingSlider = s
                 updateSliderValue(s, mx)
                 return true

@@ -60,7 +60,12 @@ object ServerPavingManager {
     private fun configFor(player: ServerPlayer): PavingConfig =
         playerConfigs[player.uuid] ?: PavingConfig.clientConfig
 
+    fun updatePlayerConfig(player: ServerPlayer, cfg: PavingConfig) {
+        playerConfigs[player.uuid] = cfg.copySanitized()
+    }
+
     fun handleSurveyorClick(player: ServerPlayer, clickedPos: BlockPos) {
+        player.serverLevel().playSound(null, player.x, player.y, player.z, net.minecraft.sounds.SoundEvents.AMETHYST_BLOCK_CHIME, net.minecraft.sounds.SoundSource.PLAYERS, 0.35f, 1.25f)
         val job = activeJobs[player.uuid]
         if (job != null) {
             togglePause(player)
@@ -78,6 +83,7 @@ object ServerPavingManager {
     }
 
     fun handleSurveyorAirClick(player: ServerPlayer) {
+        player.serverLevel().playSound(null, player.x, player.y, player.z, net.minecraft.sounds.SoundEvents.AMETHYST_BLOCK_CHIME, net.minecraft.sounds.SoundSource.PLAYERS, 0.35f, 1.1f)
         val job = activeJobs[player.uuid]
         if (job != null) {
             togglePause(player)
@@ -160,7 +166,7 @@ object ServerPavingManager {
         )
     }
 
-    fun startSelectedJob(player: ServerPlayer, cfg: PavingConfig) {
+    fun startSelectedJob(player: ServerPlayer, cfg: PavingConfig = configFor(player)) {
         val list = waypointLists[player.uuid]
         if (list == null || list.size < 2) {
             player.displayClientMessage(Component.translatable("terrapaver.msg.need_two_points"), true)

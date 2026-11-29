@@ -80,10 +80,13 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
     private fun save() {
         PavingConfig.saveClient(cfg)
-        if (ClientPavingState.hasEnoughWaypoints() && ClientPavingState.status?.active != true) {
-            TerraPaverNet.sendToServer(
-                TerraPaverNet.C2SPreviewRoute(ClientPavingState.waypoints.toList(), cfg.toJson())
-            )
+        if (Minecraft.getInstance().connection != null) {
+            TerraPaverNet.sendToServer(TerraPaverNet.C2SSyncPavingConfig(cfg.toJson()))
+            if (ClientPavingState.hasEnoughWaypoints() && ClientPavingState.status?.active != true) {
+                TerraPaverNet.sendToServer(
+                    TerraPaverNet.C2SPreviewRoute(ClientPavingState.waypoints.toList(), cfg.toJson())
+                )
+            }
         }
     }
 

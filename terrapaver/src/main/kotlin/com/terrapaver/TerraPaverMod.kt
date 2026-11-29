@@ -142,7 +142,7 @@ object TerraPaverMod : ModInitializer {
                         1
                     })
                     .then(Commands.literal("start").executes { ctx ->
-                        ServerPavingManager.startSelectedJob(ctx.source.playerOrException, com.terrapaver.config.PavingConfig.clientConfig)
+                        ServerPavingManager.startSelectedJob(ctx.source.playerOrException)
                         1
                     })
                     .then(Commands.literal("ahead")

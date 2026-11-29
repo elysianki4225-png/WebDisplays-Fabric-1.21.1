@@ -550,7 +550,7 @@ object ServerBiomeManager {
                     val alpha = edgeAlphaFn(bx, bz)
                     if (alpha < 1.0 && deterministicNoise(bx, bz) > alpha) continue
                 }
-                val groundY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
+                var groundY = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx and 15, bz and 15) - 1
                 if (groundY < level.minBuildHeight) continue
                 if (protectedLocks != null && protectedLocks.get(localQuartBit(bx shr 2, groundY shr 2, bz shr 2))) {
                     continue
@@ -560,7 +560,7 @@ object ServerBiomeManager {
                 val targetHolder = pickHolderFn(bx, bz)
                 val targetId = targetHolder.key().location()
                 val path = targetId.path
-                val isDesert = path.contains("desert") || path == "beach" || path == "warm_ocean"
+                val isDesert = path.contains("desert") || path.endsWith("beach") || path == "warm_ocean"
                 val isBadlands = path.contains("badlands")
                 val isMushroom = path.contains("mushroom")
                 val isLush = path.contains("lush")
@@ -577,6 +577,22 @@ object ServerBiomeManager {
                 val isSnowy = path.contains("snowy") || path.contains("frozen") || path.contains("ice") || path.contains("peaks")
                 val isSwamp = path.contains("swamp") || isMangrove
 
+                val shouldSnow = isSnowy || targetHolder.value().coldEnoughToSnow(pos)
+
+                // If heightmap landed directly on a multi-layer snow cap, inspect soil block underneath
+                var snowLayerAtGround = level.getBlockState(pos).`is`(Blocks.SNOW)
+                if (snowLayerAtGround && groundY - 1 >= level.minBuildHeight) {
+                    if (cfg.adaptWeatherSnow && !shouldSnow) {
+                        val snowState = level.getBlockState(pos)
+                        blockBackups.putIfAbsent(pos.asLong(), snowState)
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2)
+                        count++
+                        snowLayerAtGround = false
+                    }
+                    groundY -= 1
+                    pos.set(bx, groundY, bz)
+                }
+
                 val curState = level.getBlockState(pos)
                 if (cfg.adaptSurfaceBlocks && curState.fluidState.isEmpty) {
                     val replaceableNatural = curState.`is`(Blocks.GRASS_BLOCK) || curState.`is`(Blocks.DIRT) ||
@@ -588,7 +604,7 @@ object ServerBiomeManager {
                         curState.`is`(Blocks.WARPED_NYLIUM) || curState.`is`(Blocks.SOUL_SAND) ||
                         curState.`is`(Blocks.BASALT) || curState.`is`(Blocks.END_STONE) ||
                         curState.`is`(Blocks.SCULK) || curState.`is`(Blocks.DRIPSTONE_BLOCK)
-                    val replacement: BlockState? = if (!replaceableNatural) null else when {
+                    val replacement: BlockState? = if (!replaceableNatural || (isSnowy && curState.`is`(Blocks.SNOW_BLOCK))) null else when {
                         isCrimson -> Blocks.CRIMSON_NYLIUM.defaultBlockState()
                         isWarped -> Blocks.WARPED_NYLIUM.defaultBlockState()
                         isSoulValley -> Blocks.SOUL_SAND.defaultBlockState()
@@ -616,7 +632,6 @@ object ServerBiomeManager {
                 if (cfg.adaptWeatherSnow) {
                     pos.set(bx, groundY + 1, bz)
                     val above = level.getBlockState(pos)
-                    val shouldSnow = isSnowy || targetHolder.value().coldEnoughToSnow(pos)
                     if (shouldSnow && above.isAir && level.getBlockState(pos.below()).isSolidRender(level, pos.below())) {
                         blockBackups.putIfAbsent(pos.asLong(), above)
                         level.setBlock(pos, Blocks.SNOW.defaultBlockState(), 2)

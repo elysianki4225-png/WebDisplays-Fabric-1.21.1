@@ -33,9 +33,15 @@ object SkyIslandHudOverlay {
         val font = mc.font
         val screenW = mc.window.guiScaledWidth
 
+        val hasPaverHud = ClientPavingState.shouldShowHud() ||
+            player.mainHandItem.`is`(TerraPaverMod.PAVING_SURVEYOR) ||
+            player.offhandItem.`is`(TerraPaverMod.PAVING_SURVEYOR)
+        val hasBiomeHud = player.mainHandItem.`is`(TerraPaverMod.BIOME_EDITOR) ||
+            player.offhandItem.`is`(TerraPaverMod.BIOME_EDITOR)
         val y = when {
-            ClientPavingState.shouldShowHud() && (player.mainHandItem.`is`(TerraPaverMod.BIOME_EDITOR) || player.offhandItem.`is`(TerraPaverMod.BIOME_EDITOR)) -> 102
-            ClientPavingState.shouldShowHud() || player.mainHandItem.`is`(TerraPaverMod.BIOME_EDITOR) || player.offhandItem.`is`(TerraPaverMod.BIOME_EDITOR) -> 56
+            hasPaverHud && hasBiomeHud -> if (ClientPavingState.shouldShowHud()) 100 else 90
+            hasPaverHud -> if (ClientPavingState.shouldShowHud()) 60 else 50
+            hasBiomeHud -> 50
             else -> 10
         }
 

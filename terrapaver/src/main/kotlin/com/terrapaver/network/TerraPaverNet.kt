@@ -111,6 +111,42 @@ object TerraPaverNet {
         }
     }
 
+    data class C2SSurveyorClick(
+        val pos: BlockPos,
+        val isAir: Boolean,
+        val configJson: String
+    ) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSurveyorClick>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "surveyor_click")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSurveyorClick> = StreamCodec.of(
+                { buf, p ->
+                    buf.writeBlockPos(p.pos)
+                    buf.writeBoolean(p.isAir)
+                    buf.writeUtf(p.configJson, 32767)
+                },
+                { buf -> C2SSurveyorClick(buf.readBlockPos(), buf.readBoolean(), buf.readUtf(32767)) }
+            )
+        }
+    }
+
+    data class C2SSyncPavingConfig(val configJson: String) : CustomPacketPayload {
+        override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+        companion object {
+            val TYPE = CustomPacketPayload.Type<C2SSyncPavingConfig>(
+                ResourceLocation.fromNamespaceAndPath("terrapaver", "sync_paving_config")
+            )
+            val CODEC: StreamCodec<RegistryFriendlyByteBuf, C2SSyncPavingConfig> = StreamCodec.of(
+                { buf, p -> buf.writeUtf(p.configJson, 32767) },
+                { buf -> C2SSyncPavingConfig(buf.readUtf(32767)) }
+            )
+        }
+    }
+
     data class C2SApplyBiomeBrush(
         val pos: BlockPos,
         val configJson: String
@@ -483,6 +519,8 @@ object TerraPaverNet {
             PayloadTypeRegistry.playC2S().register(C2SPreviewRoute.TYPE, C2SPreviewRoute.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SControlPave.TYPE, C2SControlPave.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SAddWaypoint.TYPE, C2SAddWaypoint.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSurveyorClick.TYPE, C2SSurveyorClick.CODEC)
+            PayloadTypeRegistry.playC2S().register(C2SSyncPavingConfig.TYPE, C2SSyncPavingConfig.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SApplyBiomeBrush.TYPE, C2SApplyBiomeBrush.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SSelectBiomePoint.TYPE, C2SSelectBiomePoint.CODEC)
             PayloadTypeRegistry.playC2S().register(C2SBiomeControl.TYPE, C2SBiomeControl.CODEC)
@@ -522,6 +560,7 @@ object TerraPaverNet {
                     ACTION_UNDO -> ServerPavingManager.undoLast(player)
                     ACTION_POP_WAYPOINT -> ServerPavingManager.popWaypoint(player)
                     ACTION_CLEAR_SELECTION -> ServerPavingManager.clearSelection(player)
+                    ACTION_START_SELECTED -> ServerPavingManager.startSelectedJob(player)
                 }
             }
         }
@@ -530,6 +569,26 @@ object TerraPaverNet {
             val player = ctx.player()
             ctx.server().execute {
                 ServerPavingManager.addWaypoint(player, payload.pos)
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSurveyorClick.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                val cfg = PavingConfig.fromJson(payload.configJson)
+                ServerPavingManager.updatePlayerConfig(player, cfg)
+                if (payload.isAir) {
+                    ServerPavingManager.handleSurveyorAirClick(player)
+                } else {
+                    ServerPavingManager.handleSurveyorClick(player, payload.pos)
+                }
+            }
+        }
+
+        ServerPlayNetworking.registerGlobalReceiver(C2SSyncPavingConfig.TYPE) { payload, ctx ->
+            val player = ctx.player()
+            ctx.server().execute {
+                ServerPavingManager.updatePlayerConfig(player, PavingConfig.fromJson(payload.configJson))
             }
         }
 

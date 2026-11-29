@@ -408,8 +408,9 @@ object ServerSkyIslandManager {
                     }
                     discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
                 }
-            } else if (job.cfg.useVanillaFeatures && job.cfg.generateTreesAndFlora &&
-                (job.featureAnchorIdx < job.plan.featureAnchors.size || (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
+            } else if (job.cfg.useVanillaFeatures &&
+                ((job.cfg.generateTreesAndFlora && job.featureAnchorIdx < job.plan.featureAnchors.size) ||
+                    (job.cfg.generateCavesAndOres && job.caveAnchorIdx < job.plan.caveAnchors.size))
             ) {
                 runVanillaFeatureBudget(job)
                 discardNewDroppedItems(job.level, job.islandBox, job.preExistingItemIds)
@@ -534,7 +535,7 @@ object ServerSkyIslandManager {
         }
 
         // Surface vegetation / tree / mushroom / chorus / flower features
-        while (job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
+        while (job.cfg.generateTreesAndFlora && job.featureAnchorIdx < job.plan.featureAnchors.size && attempts < 6 && System.nanoTime() < deadlineNs) {
             val anchor = job.plan.featureAnchors[job.featureAnchorIdx++]
             if (job.ruinBounds.any { rb ->
                     anchor.x in (rb.minX - 4)..(rb.maxX + 4) &&
@@ -635,10 +636,16 @@ object ServerSkyIslandManager {
                 newState.block !is DoublePlantBlock && !isValidFloraGround(belowState)
 
             val oreOnOuterShell = isOreFeature && (env == null || pos.y < env.minY + 3 || pos.y > env.maxY - 4)
+            val uncontainedSpring = !newState.fluidState.isEmpty
+            val blockedNetherDecor = !isOreFeature && (
+                newState.`is`(Blocks.FIRE) || newState.`is`(Blocks.SOUL_FIRE) ||
+                    newState.`is`(Blocks.GLOWSTONE) || newState.`is`(Blocks.MAGMA_BLOCK)
+                )
             val outOfBounds = !nearIsland ||
                 (env != null && pos.y < env.minY) ||
                 (env == null && pos.y < job.plan.minY) ||
-                inPond || inRuin || oreOnOuterShell || badDoublePlantBase || badSinglePlantBase
+                inPond || inRuin || oreOnOuterShell || badDoublePlantBase || badSinglePlantBase ||
+                uncontainedSpring || blockedNetherDecor
             if (outOfBounds) {
                 level.setBlock(pos, oldState, 2)
                 if (newState.block is DoublePlantBlock) {

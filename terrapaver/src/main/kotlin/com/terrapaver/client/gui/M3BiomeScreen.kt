@@ -307,7 +307,7 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             g.drawString(font, label, lx, y + (pillH - 8) / 2, if (selected) t.onPrimaryContainer else t.onSurfaceVariant, false)
             registerClick(pillX, y, pillW, pillH) {
                 activeTab = i
-                searchBox?.isFocused = (i == 0)
+                if (i != 0) searchBox?.isFocused = false
             }
             y += pillH + 5
         }
@@ -698,7 +698,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                     g.drawString(font, txt, bx + 5, by + 7, t.onSurface, false)
                     registerClick(bx, by, cwEach, 22) {
                         if (cfg.splitPalette.size > 1) {
-                            cfg.splitPalette.removeAt(i)
+                            val removed = cfg.splitPalette.removeAt(i)
+                            if (removed == cfg.secondaryBiome) {
+                                cfg.secondaryBiome = cfg.splitPalette.firstOrNull { it != cfg.targetBiome } ?: cfg.splitPalette.first()
+                            }
                             save()
                         }
                     }
@@ -707,6 +710,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                     val tmp = cfg.targetBiome
                     cfg.targetBiome = cfg.secondaryBiome
                     cfg.secondaryBiome = tmp
+                    if (cfg.splitPalette.isNotEmpty()) cfg.splitPalette[0] = cfg.targetBiome
+                    if (cfg.splitPalette.size >= 2) cfg.splitPalette[1] = cfg.secondaryBiome
                     save()
                 }
             }

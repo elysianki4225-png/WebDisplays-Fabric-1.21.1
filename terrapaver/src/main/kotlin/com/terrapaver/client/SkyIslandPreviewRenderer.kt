@@ -86,13 +86,52 @@ object SkyIslandPreviewRenderer {
             drawCircle(builder, matrix, cx, cy - d, cz, r * 0.35f, 24, 0.12f, 0.95f, 0.62f, 0.25f, alphaMul)
         }
 
-        // Vertical anchor beacon
-        drawBeam(builder, matrix, cx, cy - d, cz, cx, cy + relief + 4f, cz, 0.16f, 0.96f, 0.82f, 0.22f, alphaMul)
+        // Vertical anchor beacon (true 4-sided pillar visible from every angle)
+        drawVerticalPillar(builder, matrix, cx, cy - d, cy + relief + 4f, cz, 0.16f, 0.96f, 0.82f, 0.22f, alphaMul)
 
         val mesh = builder.build()
         if (mesh != null) {
             BufferUploader.drawWithShader(mesh)
         }
+    }
+
+    private fun drawVerticalPillar(
+        builder: BufferBuilder,
+        matrix: Matrix4f,
+        cx: Float,
+        y0: Float,
+        y1: Float,
+        cz: Float,
+        halfW: Float,
+        r: Float,
+        g: Float,
+        b: Float,
+        a: Float
+    ) {
+        val x0 = cx - halfW
+        val x1 = cx + halfW
+        val z0 = cz - halfW
+        val z1 = cz + halfW
+
+        builder.addVertex(matrix, x0, y0, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y0, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y1, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y1, z1).setColor(r, g, b, a)
+
+        builder.addVertex(matrix, x1, y0, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y0, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y1, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y1, z0).setColor(r, g, b, a)
+
+        builder.addVertex(matrix, x0, y0, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y0, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y1, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x0, y1, z0).setColor(r, g, b, a)
+
+        builder.addVertex(matrix, x1, y0, z1).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y0, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y1, z0).setColor(r, g, b, a)
+        builder.addVertex(matrix, x1, y1, z1).setColor(r, g, b, a)
     }
 
     private fun drawCircle(
