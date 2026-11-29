@@ -1,5 +1,6 @@
 package com.skyislands.worldgen;
 
+import com.skyislands.FabricOnlyGuard;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
@@ -48,6 +49,7 @@ public final class SkyIslandWorldGen {
     }
 
     public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk) {
+        FabricOnlyGuard.verify();
         ServerLevel serverLevel = level.getLevel();
         if (serverLevel.dimensionType().hasCeiling()) return; // Skip Nether / ceiling dimensions
 

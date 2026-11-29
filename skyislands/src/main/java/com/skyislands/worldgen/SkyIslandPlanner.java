@@ -1,5 +1,7 @@
 package com.skyislands.worldgen;
 
+import com.skyislands.FabricOnlyGuard;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
@@ -45,12 +47,13 @@ public final class SkyIslandPlanner {
     public static final int CELL_CHUNKS = 8;
     public static final int CELL_BLOCKS = CELL_CHUNKS * 16; // 128x128 macro cell
     private static final int ORIGIN_PAD = 128; // fits dx, dz in [0..255]
-    private static final ResourceLocation BETTER_END_MARKER = ResourceLocation.fromNamespaceAndPath("betterend", "end_moss");
+    private static final boolean HAS_BETTER_END = FabricLoader.getInstance().isModLoaded("betterend");
 
     private SkyIslandPlanner() {}
 
     private static boolean hasBetterEnd() {
-        return BuiltInRegistries.BLOCK.containsKey(BETTER_END_MARKER);
+        FabricOnlyGuard.verify();
+        return HAS_BETTER_END;
     }
 
     public enum Shape {
@@ -570,6 +573,7 @@ public final class SkyIslandPlanner {
         boolean isEndDimension,
         Holder<Biome> localBiome
     ) {
+        FabricOnlyGuard.verify();
         Random rng = new Random(seed);
         int minBuildY = level.getMinBuildHeight();
         int maxBuildY = level.getMaxBuildHeight();

@@ -17,6 +17,7 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents
 import net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup
 import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents
+import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.commands.Commands
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Registry
@@ -43,6 +44,7 @@ object TerraPaverMod : ModInitializer {
         private set
 
     override fun onInitialize() {
+        verifyOfficialFabricOnly()
         PAVING_SURVEYOR = Registry.register(
             BuiltInRegistries.ITEM,
             ResourceLocation.fromNamespaceAndPath(MOD_ID, "paving_surveyor"),
@@ -219,6 +221,40 @@ object TerraPaverMod : ModInitializer {
                         1
                     })
             )
+        }
+    }
+
+    private fun verifyOfficialFabricOnly() {
+        val loader = FabricLoader.getInstance()
+        val implName = loader.javaClass.name
+        if (!implName.startsWith("net.fabricmc.loader.")) {
+            error("[TerraPaver] Unsupported loader '$implName'. Official Fabric Loader is required.")
+        }
+        val forbiddenMods = listOf(
+            "quilt_loader", "quilted_fabric_loader", "quilted_fabric_api",
+            "connectormod", "connector", "forgified_fabric_api", "neoforge", "forge"
+        )
+        for (modId in forbiddenMods) {
+            if (loader.isModLoaded(modId)) {
+                error("[TerraPaver] Incompatible environment '$modId'. Quilt, NeoForge, Forge, and Sinytra Connector are unsupported.")
+            }
+        }
+        val cl = TerraPaverMod::class.java.classLoader
+        val forbiddenClasses = listOf(
+            "org.quiltmc.loader.api.QuiltLoader",
+            "org.quiltmc.loader.impl.QuiltLoaderImpl",
+            "org.sinytra.connector.ConnectorEarlyLoader",
+            "dev.su5ed.sinytra.connector.ConnectorEarlyLoader",
+            "net.neoforged.fml.loading.FMLLoader",
+            "net.minecraftforge.fml.loading.FMLLoader"
+        )
+        for (cls in forbiddenClasses) {
+            try {
+                Class.forName(cls, false, cl)
+                error("[TerraPaver] Incompatible loader class '$cls'. Strictly locked to official Fabric.")
+            } catch (_: ClassNotFoundException) {
+                // Expected on official Fabric
+            }
         }
     }
 }
