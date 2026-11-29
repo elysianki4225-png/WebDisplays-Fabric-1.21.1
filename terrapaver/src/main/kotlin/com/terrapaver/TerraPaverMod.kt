@@ -4,8 +4,10 @@ import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.terrapaver.client.TerraPaverClientHooks
 import com.terrapaver.engine.ServerBiomeManager
 import com.terrapaver.engine.ServerPavingManager
+import com.terrapaver.engine.ServerSkyIslandManager
 import com.terrapaver.item.ItemBiomeEditor
 import com.terrapaver.item.ItemPavingSurveyor
+import com.terrapaver.item.ItemSkyIslandBuilder
 import com.terrapaver.network.TerraPaverNet
 import net.fabricmc.api.ModInitializer
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
@@ -32,6 +34,9 @@ object TerraPaverMod : ModInitializer {
     lateinit var BIOME_EDITOR: Item
         private set
 
+    lateinit var SKY_ISLAND_BUILDER: Item
+        private set
+
     lateinit var CREATIVE_TAB: CreativeModeTab
         private set
 
@@ -48,6 +53,12 @@ object TerraPaverMod : ModInitializer {
             ItemBiomeEditor(Item.Properties())
         )
 
+        SKY_ISLAND_BUILDER = Registry.register(
+            BuiltInRegistries.ITEM,
+            ResourceLocation.fromNamespaceAndPath(MOD_ID, "sky_island_builder"),
+            ItemSkyIslandBuilder(Item.Properties())
+        )
+
         CREATIVE_TAB = Registry.register(
             BuiltInRegistries.CREATIVE_MODE_TAB,
             ResourceLocation.fromNamespaceAndPath(MOD_ID, "main"),
@@ -57,6 +68,7 @@ object TerraPaverMod : ModInitializer {
                 .displayItems { _, output ->
                     output.accept(PAVING_SURVEYOR)
                     output.accept(BIOME_EDITOR)
+                    output.accept(SKY_ISLAND_BUILDER)
                 }
                 .build()
         )
@@ -65,20 +77,24 @@ object TerraPaverMod : ModInitializer {
 
         ServerTickEvents.END_SERVER_TICK.register { server ->
             ServerPavingManager.tick(server)
+            ServerSkyIslandManager.tick(server)
         }
 
         ServerLifecycleEvents.SERVER_STOPPING.register { server ->
             ServerPavingManager.shutdown(server)
             ServerBiomeManager.shutdown(server)
+            ServerSkyIslandManager.shutdown(server)
         }
 
         ServerPlayConnectionEvents.JOIN.register { handler, _, _ ->
             ServerBiomeManager.syncState(handler.player)
+            ServerSkyIslandManager.syncState(handler.player)
         }
 
         ServerPlayConnectionEvents.DISCONNECT.register { handler, _ ->
             ServerPavingManager.onDisconnect(handler.player)
             ServerBiomeManager.onDisconnect(handler.player)
+            ServerSkyIslandManager.onDisconnect(handler.player)
         }
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
@@ -159,6 +175,17 @@ object TerraPaverMod : ModInitializer {
                             })
                             .then(Commands.literal("unlock").executes { ctx ->
                                 ServerBiomeManager.clearProtectedLocks(ctx.source.playerOrException)
+                                1
+                            })
+                    )
+                    .then(
+                        Commands.literal("island")
+                            .then(Commands.literal("undo").executes { ctx ->
+                                ServerSkyIslandManager.undoLast(ctx.source.playerOrException)
+                                1
+                            })
+                            .then(Commands.literal("cancel").executes { ctx ->
+                                ServerSkyIslandManager.cancelBuild(ctx.source.playerOrException)
                                 1
                             })
                     )

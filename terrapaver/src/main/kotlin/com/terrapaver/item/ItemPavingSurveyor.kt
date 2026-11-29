@@ -5,6 +5,8 @@ import com.terrapaver.engine.ServerPavingManager
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.InteractionResult
 import net.minecraft.world.InteractionResultHolder
@@ -29,6 +31,7 @@ class ItemPavingSurveyor(properties: Properties) : Item(properties.stacksTo(1)) 
         }
 
         if (!level.isClientSide && player is ServerPlayer) {
+            level.playSound(null, player.x, player.y, player.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.35f, 1.25f)
             ServerPavingManager.handleSurveyorClick(player, context.clickedPos)
         }
         player.swing(context.hand)
@@ -50,6 +53,7 @@ class ItemPavingSurveyor(properties: Properties) : Item(properties.stacksTo(1)) 
         val hit = level.clip(ClipContext(start, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player))
 
         if (!level.isClientSide && player is ServerPlayer) {
+            level.playSound(null, player.x, player.y, player.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.35f, 1.1f)
             if (hit.type == HitResult.Type.BLOCK) {
                 ServerPavingManager.handleSurveyorClick(player, hit.blockPos)
             } else {

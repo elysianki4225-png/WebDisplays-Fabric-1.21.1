@@ -15,6 +15,8 @@ import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.MinecraftServer
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.sounds.SoundEvents
+import net.minecraft.sounds.SoundSource
 import net.minecraft.tags.BiomeTags
 import net.minecraft.world.level.ChunkPos
 import net.minecraft.world.level.biome.Biome
@@ -435,6 +437,7 @@ object ServerBiomeManager {
         val biomeDisplayName = Component.translatable("biome.${targetId!!.namespace}.${targetId.path}")
         when {
             changedQuarts > 0 -> {
+                player.serverLevel().playSound(null, player.x, player.y, player.z, SoundEvents.AZALEA_LEAVES_PLACE, SoundSource.PLAYERS, 0.55f, 1.1f)
                 player.displayClientMessage(
                     Component.translatable(
                         "terrapaver.biome.msg.applied",
@@ -636,6 +639,7 @@ object ServerBiomeManager {
             level.chunkSource.chunkMap.resendBiomesForChunks(restoredChunks)
         }
         syncState(player)
+        player.serverLevel().playSound(null, player.x, player.y, player.z, SoundEvents.UI_BUTTON_CLICK.value(), SoundSource.PLAYERS, 0.45f, 0.9f)
         player.displayClientMessage(Component.translatable("terrapaver.biome.msg.undone", restoredChunks.size), true)
     }
 

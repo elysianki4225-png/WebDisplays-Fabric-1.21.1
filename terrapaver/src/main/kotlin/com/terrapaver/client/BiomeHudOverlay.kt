@@ -62,8 +62,9 @@ object BiomeHudOverlay {
         }
 
         val overwriteSuffix = if (!cfg.overwriteExisting) " · ${I18n.get("terrapaver.biome.hud.no_overwrite")}" else ""
+        val undoTag = if (ClientBiomeState.canUndo) " · ${I18n.get("terrapaver.hud.undo_ready")}" else ""
 
-        val line1 = "$targetName$splitSuffix$overwriteSuffix"
+        val line1 = "$targetName$splitSuffix$overwriteSuffix$undoTag"
         val line2 = "$shapeInfo · $dimBadge · ${I18n.get("terrapaver.biome.hud.standing", standingName)} · [B]"
 
         val cardW = (maxOf(font.width(line1), font.width(line2)) + 38).coerceIn(190, screenW - 24)
