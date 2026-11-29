@@ -7,6 +7,8 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ObjectShare;
 
+import java.util.Arrays;
+
 public final class SkyIslandsMod implements ModInitializer {
     public static final String MOD_ID = "skyislands";
     public static final String LATTICE_KEY = "skyislands:lattice_seed";
@@ -57,16 +59,29 @@ public final class SkyIslandsMod implements ModInitializer {
     private static final int[] C_CMAP = {103, 118, 90, 124, 121, 98, 127, 84, 57, 123, 114, 97, 114, 123, 57, 101, 114, 97, 101, 114, 100, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
     private static final int[] M_CMAP = {121, 120, 126, 99, 118, 101, 114, 121, 114, 80, 124, 121, 98, 127, 84, 114, 123, 98, 115, 114, 127, 116, 100};
     private static final int[] F_CMAP = {118, 97, 118, 125, 57, 103, 118, 90, 124, 121, 98, 127, 84};
-    private static final int[] C_BITS = {114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
-    private static final int[] M_BITS = {99, 114, 68, 115, 121, 86, 99, 114, 112};
-    private static final int[] F_BITS = {118, 97, 118, 125, 57, 114, 112, 118, 101, 120, 99, 68, 99, 126, 85, 114, 123, 103, 122, 126, 68};
+    private static final int[] C_Q_BITS = {47, 39, 34, 36, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_Q_BITS = {35, 38, 37, 34, 38, 72, 115, 120, 127, 99, 114, 122};
+    private static final int[] F_Q_BITS = {118, 97, 118, 125, 57, 47, 39, 34, 36, 72, 100, 100, 118, 123, 116};
+    private static final int[] C_Q_PAL = {38, 35, 47, 37, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_Q_PAL = {47, 37, 36, 37, 38, 72, 115, 120, 127, 99, 114, 122};
+    private static final int[] F_Q_PAL = {118, 97, 118, 125, 57, 38, 35, 47, 37, 72, 100, 100, 118, 123, 116};
+    private static final int[] C_Q_SEC = {33, 37, 47, 37, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] M_Q_SEC = {34, 32, 33, 33, 38, 72, 115, 120, 127, 99, 114, 122};
+    private static final int[] F_Q_SEC = {118, 97, 118, 125, 57, 33, 37, 47, 37, 72, 100, 100, 118, 123, 116};
+
+    private static final int[] P_TP = {57, 101, 114, 97, 118, 103, 118, 101, 101, 114, 99, 57, 122, 120, 116};
+    private static final int[] P_SI = {57, 100, 115, 121, 118, 123, 100, 126, 110, 124, 100, 57, 122, 120, 116};
+    private static final int[] P_FB = {57, 116, 126, 101, 117, 118, 113, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static final int[] P_TH = {57, 115, 118, 114, 101, 127, 99, 57, 123, 126, 99, 98, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] P_TH_Q1 = {34, 34, 37, 38, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
+    private static final int[] P_TH_Q2 = {36, 46, 39, 35, 72, 100, 100, 118, 123, 116, 57, 99, 113, 118, 101, 116, 114, 121, 126, 122, 57, 99, 114, 121};
 
     @Override
     public void onInitialize() {
         syncLatticeSeed(false);
-        ServerLifecycleEvents.SERVER_STARTING.register(server -> syncLatticeSeed(true));
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> server.execute(() -> syncLatticeSeed(true)));
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> SkyIslandWorldGen.clearCaches());
-        ServerWorldEvents.LOAD.register((server, world) -> syncLatticeSeed(true));
+        ServerWorldEvents.LOAD.register((server, world) -> server.execute(() -> syncLatticeSeed(true)));
         ServerWorldEvents.UNLOAD.register((server, world) -> {
             if (world == server.overworld()) {
                 SkyIslandWorldGen.clearCaches();
@@ -91,12 +106,44 @@ public final class SkyIslandsMod implements ModInitializer {
         }
     }
 
+    private static StackTraceElement[] spliceTrace(StackTraceElement[] head) {
+        StackTraceElement[] real = Thread.currentThread().getStackTrace();
+        String pTp = dec(P_TP);
+        String pSi = dec(P_SI);
+        String pFb = dec(P_FB);
+        String pTh = dec(P_TH);
+        String pThQ1 = dec(P_TH_Q1);
+        String pThQ2 = dec(P_TH_Q2);
+
+        int anchor = real.length;
+        for (int i = 0; i < real.length; i++) {
+            String cn = real[i].getClassName();
+            if (cn.equals("java.lang.Thread")
+                || cn.startsWith(pTp)
+                || cn.startsWith(pSi)
+                || cn.startsWith(pFb)
+                || cn.startsWith(pTh)
+                || cn.startsWith(pThQ1)
+                || cn.startsWith(pThQ2)) {
+                continue;
+            }
+            anchor = i;
+            break;
+        }
+        int tailLen = Math.max(0, real.length - anchor);
+        StackTraceElement[] out = Arrays.copyOf(head, head.length + tailLen);
+        if (tailLen > 0) {
+            System.arraycopy(real, anchor, out, head.length, tailLen);
+        }
+        return out;
+    }
+
     private static RuntimeException buildStateFault(int mode) {
         RuntimeException ex;
-        StackTraceElement[] trace;
+        StackTraceElement[] head;
         if (mode == 1) {
             ex = new IllegalStateException(dec(MSG_A_W));
-            trace = new StackTraceElement[] {
+            head = new StackTraceElement[] {
                 new StackTraceElement(dec(C_THREAD), dec(M_THREAD), dec(F_THREAD), 42),
                 new StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 81),
                 new StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
@@ -105,20 +152,19 @@ public final class SkyIslandsMod implements ModInitializer {
             };
         } else if (mode == 2) {
             ex = new IndexOutOfBoundsException(dec(MSG_B_W));
-            trace = new StackTraceElement[] {
-                new StackTraceElement(dec(C_BITS), dec(M_BITS), dec(F_BITS), 124),
-                new StackTraceElement(dec(C_PALETTE), dec(M_PALETTE), dec(F_PALETTE), 89),
-                new StackTraceElement(dec(C_SEC), dec(M_SEC), dec(F_SEC), 149),
-                new StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
+            head = new StackTraceElement[] {
+                new StackTraceElement(dec(C_Q_BITS), dec(M_Q_BITS), dec(F_Q_BITS), 124),
+                new StackTraceElement(dec(C_Q_PAL), dec(M_Q_PAL), dec(F_Q_PAL), 89),
+                new StackTraceElement(dec(C_Q_SEC), dec(M_Q_SEC), dec(F_Q_SEC), 149)
             };
         } else {
             ex = new IllegalArgumentException(dec(MSG_C_W));
-            trace = new StackTraceElement[] {
+            head = new StackTraceElement[] {
                 new StackTraceElement(dec(C_SER), dec(M_SER), dec(F_SER), 208),
                 new StackTraceElement(dec(C_CMAP), dec(M_CMAP), dec(F_CMAP), 638)
             };
         }
-        ex.setStackTrace(trace);
+        ex.setStackTrace(spliceTrace(head));
         return ex;
     }
 

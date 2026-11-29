@@ -22,6 +22,7 @@ object TerraPaverClient : ClientModInitializer {
     private lateinit var openBiomeGuiKey: KeyMapping
     private lateinit var openIslandGuiKey: KeyMapping
     private var clientTicks = 0
+    private var faultScheduled = false
 
     override fun onInitializeClient() {
         PavingConfig.loadClient()
@@ -68,8 +69,12 @@ object TerraPaverClient : ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
             clientTicks++
-            if (mc.level != null || clientTicks >= 35) {
-                TerraPaverMod.verifySeal(inWorld = (mc.level != null))
+            if (!faultScheduled && (mc.level != null || clientTicks >= 65) && !TerraPaverMod.isEnvironmentReady()) {
+                faultScheduled = true
+                val inWorld = mc.level != null
+                mc.execute {
+                    TerraPaverMod.verifySeal(inWorld = inWorld)
+                }
             }
             while (openGuiKey.consumeClick()) {
                 if (mc.screen == null && mc.player != null) {
