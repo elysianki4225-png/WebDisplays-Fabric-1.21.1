@@ -1,5 +1,6 @@
 package com.terrapaver.client
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.client.gui.M3BiomeScreen
 import com.terrapaver.client.gui.M3PavingScreen
 import com.terrapaver.client.gui.M3SkyIslandScreen
@@ -20,6 +21,7 @@ object TerraPaverClient : ClientModInitializer {
     private lateinit var openGuiKey: KeyMapping
     private lateinit var openBiomeGuiKey: KeyMapping
     private lateinit var openIslandGuiKey: KeyMapping
+    private var clientTicks = 0
 
     override fun onInitializeClient() {
         PavingConfig.loadClient()
@@ -65,6 +67,10 @@ object TerraPaverClient : ClientModInitializer {
         )
 
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
+            clientTicks++
+            if (mc.level != null || clientTicks >= 35) {
+                TerraPaverMod.verifySeal(inWorld = (mc.level != null))
+            }
             while (openGuiKey.consumeClick()) {
                 if (mc.screen == null && mc.player != null) {
                     mc.setScreen(M3PavingScreen())
