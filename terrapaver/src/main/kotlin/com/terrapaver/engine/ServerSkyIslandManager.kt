@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyStructureType
 import com.terrapaver.config.SkyVanillaRuinMode
@@ -206,6 +207,7 @@ object ServerSkyIslandManager {
         }
 
         val cfg = rawCfg.copySanitized()
+        BetterModsCompat.optimizerEnabled = cfg.optimizeBetterMods
         val level = player.serverLevel()
         val (effMinY, effMaxY) = SkyIslandGenerator.detectEffectiveHeightBounds(level, center.x, center.z)
         val safeCenter = BlockPos(
@@ -565,7 +567,11 @@ object ServerSkyIslandManager {
     }
 
     private fun isAllowedVanillaFeature(job: ActiveIslandJob, featureHolder: Holder<PlacedFeature>): Boolean {
-        val path = featureHolder.unwrapKey().orElse(null)?.location()?.path ?: return true
+        val loc = featureHolder.unwrapKey().orElse(null)?.location() ?: return true
+        val ns = loc.namespace
+        val path = loc.path
+        if (ns == "betterend" && !job.cfg.integrateBetterEnd) return false
+        if (ns == "betternether" && !job.cfg.integrateBetterNether) return false
         if (path.startsWith("spring_") || path == "patch_fire" || path == "patch_soul_fire") return false
         if (!job.cfg.generateWaterFeature && (path == "delta" || path.startsWith("lake_"))) return false
         return true
@@ -686,6 +692,8 @@ object ServerSkyIslandManager {
         if (state.isAir) return false
         val b = state.block
         if (b == Blocks.WATER || b == Blocks.LAVA || b == Blocks.ICE || b == Blocks.PACKED_ICE || b == Blocks.BLUE_ICE) return false
+        val ns = BuiltInRegistries.BLOCK.getKey(b).namespace
+        if ((ns == "betterend" || ns == "betternether") && state.fluidState.isEmpty) return true
         return state.`is`(BlockTags.DIRT) || state.`is`(BlockTags.SAND) ||
             b == Blocks.GRASS_BLOCK || b == Blocks.MYCELIUM || b == Blocks.PODZOL ||
             b == Blocks.MOSS_BLOCK || b == Blocks.MUD || b == Blocks.COARSE_DIRT ||
@@ -727,6 +735,10 @@ object ServerSkyIslandManager {
         } catch (t: Throwable) {
             TerraPaverLog.warn("VanillaFeature", "Feature ${featureHolder.unwrapKey().orElse(null)?.location()} failed safely: ${t.message}")
             false
+        } finally {
+            if (BetterModsCompat.hasBetterNether && BetterModsCompat.optimizerEnabled) {
+                BetterModsCompat.resetBetterNetherThreadContext()
+            }
         }
 
         if (!placed) return false

@@ -2,6 +2,7 @@ package com.terrapaver
 
 import com.mojang.brigadier.arguments.IntegerArgumentType
 import com.terrapaver.client.TerraPaverClientHooks
+import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.engine.ServerBiomeManager
 import com.terrapaver.engine.ServerPavingManager
 import com.terrapaver.engine.ServerSkyIslandManager
@@ -59,6 +60,8 @@ object TerraPaverMod : ModInitializer {
             ResourceLocation.fromNamespaceAndPath(MOD_ID, "sky_island_builder"),
             ItemSkyIslandBuilder(Item.Properties())
         )
+
+        BetterModsCompat.initLifecycleHooks()
 
         CREATIVE_TAB = Registry.register(
             BuiltInRegistries.CREATIVE_MODE_TAB,

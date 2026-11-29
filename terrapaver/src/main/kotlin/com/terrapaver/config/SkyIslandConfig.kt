@@ -1,6 +1,7 @@
 package com.terrapaver.config
 
 import com.google.gson.GsonBuilder
+import com.terrapaver.compat.BetterModsCompat
 import net.fabricmc.loader.api.FabricLoader
 import java.nio.file.Files
 import java.nio.file.Path
@@ -72,6 +73,9 @@ data class SkyIslandConfig(
     var waterfallFreefall: Boolean = false,
     var generateSkyPath: Boolean = true,
     var skyPathMaterial: SkyPathMaterial = SkyPathMaterial.STONE,
+    var integrateBetterEnd: Boolean = true,
+    var integrateBetterNether: Boolean = true,
+    var optimizeBetterMods: Boolean = true,
     var generateCavesAndOres: Boolean = true,
     var generateHangingDetails: Boolean = true,
     var generateFloatingDebris: Boolean = true,
@@ -146,6 +150,7 @@ data class SkyIslandConfig(
                     val loaded = GSON.fromJson(Files.readString(path), SkyIslandConfig::class.java)
                     if (loaded != null) {
                         clientConfig = loaded.copySanitized()
+                        BetterModsCompat.optimizerEnabled = clientConfig.optimizeBetterMods
                         return clientConfig
                     }
                 } catch (_: Exception) {
@@ -158,6 +163,7 @@ data class SkyIslandConfig(
 
         fun saveClient(cfg: SkyIslandConfig) {
             clientConfig = cfg.copySanitized()
+            BetterModsCompat.optimizerEnabled = clientConfig.optimizeBetterMods
             val path = configPath()
             try {
                 Files.createDirectories(path.parent)

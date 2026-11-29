@@ -1,6 +1,7 @@
 package com.terrapaver.client.gui
 
 import com.terrapaver.client.ClientSkyIslandState
+import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.PavingConfig
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
@@ -114,6 +115,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
     override fun isPauseScreen(): Boolean = false
 
     private fun save() {
+        BetterModsCompat.optimizerEnabled = cfg.optimizeBetterMods
         SkyIslandConfig.saveClient(cfg)
     }
 
@@ -148,6 +150,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
     }
 
     private fun classifyBiome(ns: String, path: String, temp: Float): Int {
+        if (ns == "betternether") return 6
+        if (ns == "betterend") return 7
         if (path.contains("nether") || path.contains("crimson") || path.contains("warped") ||
             path.contains("basalt") || path.contains("soul_sand")
         ) return 6
@@ -173,6 +177,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             val catOk = when (categoryFilter) {
                 0 -> true
                 8 -> entry.namespace != "minecraft"
+                9 -> entry.namespace == "betterend"
+                10 -> entry.namespace == "betternether"
                 else -> entry.category == categoryFilter
             }
             val qOk = q.isEmpty() ||
@@ -474,13 +480,17 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
                 "terrapaver.biome.cat.water",
                 "terrapaver.biome.cat.nether",
                 "terrapaver.biome.cat.end",
-                "terrapaver.biome.cat.modded"
+                "terrapaver.biome.cat.modded",
+                "terrapaver.biome.cat.betterend",
+                "terrapaver.biome.cat.betternether"
             )
             var chipLines = 1
             var simX = 0
             val hasModded = modNamespaces.size > 2 || allBiomes.any { it.namespace != "minecraft" }
             for (i in catKeys.indices) {
                 if (i == 8 && !hasModded) continue
+                if (i == 9 && !BetterModsCompat.hasBetterEnd) continue
+                if (i == 10 && !BetterModsCompat.hasBetterNether) continue
                 val cwChip = font.width(I18n.get(catKeys[i])) + 14
                 if (simX > 0 && simX + cwChip > innerW) {
                     simX = 0
@@ -525,6 +535,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
                 var chipY = searchY + 30
                 for (i in catKeys.indices) {
                     if (i == 8 && !hasModded) continue
+                    if (i == 9 && !BetterModsCompat.hasBetterEnd) continue
+                    if (i == 10 && !BetterModsCompat.hasBetterNether) continue
                     val lbl = I18n.get(catKeys[i])
                     val cwChip = font.width(lbl) + 14
                     if (chipX > cx && chipX + cwChip > cx + cw) {
@@ -695,6 +707,49 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
                         cfg.skyPathMaterial = pm
                         save()
                     }
+                }
+            }
+        }
+
+        // Card 3: BetterEnd & BetterNether Integration + Optimizer (COMPLETELY HIDDEN unless at least one is installed!)
+        if (BetterModsCompat.hasAnyBetterMod) {
+            y += 8
+            var modRows = 1 // Optimizer toggle
+            if (BetterModsCompat.hasBetterEnd) modRows++
+            if (BetterModsCompat.hasBetterNether) modRows++
+            val cleanedTotal = BetterModsCompat.cleanedCacheEntries.get() + BetterModsCompat.cleanedStrayMoths.get()
+            val statsExtraH = if (cleanedTotal > 0) 14 else 0
+            y = drawSectionCard(g, x, y, w, 24 + modRows * 26 + statsExtraH) { cx, cy, cw ->
+                val headerKey = when {
+                    BetterModsCompat.hasBetterEnd && BetterModsCompat.hasBetterNether -> "terrapaver.island.section.better_mods_both"
+                    BetterModsCompat.hasBetterEnd -> "terrapaver.island.section.better_mods_end"
+                    else -> "terrapaver.island.section.better_mods_nether"
+                }
+                drawHeader(g, cx, cy, I18n.get(headerKey))
+                var ry = cy + 18
+                if (BetterModsCompat.hasBetterEnd) {
+                    drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.integrate_betterend"), cfg.integrateBetterEnd, true, mouseX, mouseY) {
+                        cfg.integrateBetterEnd = !cfg.integrateBetterEnd; save()
+                    }
+                    ry += 26
+                }
+                if (BetterModsCompat.hasBetterNether) {
+                    drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.integrate_betternether"), cfg.integrateBetterNether, true, mouseX, mouseY) {
+                        cfg.integrateBetterNether = !cfg.integrateBetterNether; save()
+                    }
+                    ry += 26
+                }
+                drawToggleRow(g, cx, ry, cw, I18n.get("terrapaver.island.opt.optimize_bettermods"), cfg.optimizeBetterMods, true, mouseX, mouseY) {
+                    cfg.optimizeBetterMods = !cfg.optimizeBetterMods; save()
+                }
+                if (cleanedTotal > 0) {
+                    ry += 22
+                    val statsText = I18n.get(
+                        "terrapaver.island.better_mods.stats",
+                        BetterModsCompat.cleanedCacheEntries.get(),
+                        BetterModsCompat.cleanedStrayMoths.get()
+                    )
+                    g.drawString(font, M3Draw.fitText(font, statsText, cw), cx, ry, theme().onSurfaceVariant, false)
                 }
             }
         }

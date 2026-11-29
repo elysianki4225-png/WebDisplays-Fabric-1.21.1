@@ -1,6 +1,7 @@
 package com.terrapaver.client.gui
 
 import com.terrapaver.client.ClientBiomeState
+import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.BiomeConfig
 import com.terrapaver.config.BiomeShape
 import com.terrapaver.config.BiomeSplitMode
@@ -150,6 +151,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
     }
 
     private fun classifyBiome(ns: String, path: String, temp: Float): Int {
+        if (ns == "betternether") return 6
+        if (ns == "betterend") return 7
         if (path.contains("nether") || path.contains("crimson") || path.contains("warped") ||
             path.contains("basalt") || path.contains("soul_sand")
         ) return 6
@@ -175,6 +178,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             val catOk = when (categoryFilter) {
                 0 -> true
                 8 -> b.namespace != "minecraft"
+                9 -> b.namespace == "betterend"
+                10 -> b.namespace == "betternether"
                 else -> b.category == categoryFilter
             }
             val qOk = q.isEmpty() ||
@@ -379,7 +384,9 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             "terrapaver.biome.cat.water",
             "terrapaver.biome.cat.nether",
             "terrapaver.biome.cat.end",
-            "terrapaver.biome.cat.modded"
+            "terrapaver.biome.cat.modded",
+            "terrapaver.biome.cat.betterend",
+            "terrapaver.biome.cat.betternether"
         )
         var chipX = contentX
         val chipH = 21
@@ -387,8 +394,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         val chipGapY = 5
 
         for (i in catKeys.indices) {
-            // Hide "Modded" tab if there are no non-vanilla biomes loaded
+            // Hide "Modded" tab if there are no non-vanilla biomes loaded; hide BetterEnd/BetterNether tabs unless installed
             if (i == 8 && modNamespaces.size <= 2 && allBiomes.none { it.namespace != "minecraft" }) continue
+            if (i == 9 && !BetterModsCompat.hasBetterEnd) continue
+            if (i == 10 && !BetterModsCompat.hasBetterNether) continue
             val lbl = I18n.get(catKeys[i])
             val cw = font.width(lbl) + 18
             if (chipX > contentX && chipX + cw > contentX + cardW) {

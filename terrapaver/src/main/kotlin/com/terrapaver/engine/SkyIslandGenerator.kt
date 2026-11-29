@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
 import com.terrapaver.config.SkyIslandShape
@@ -294,8 +295,8 @@ object SkyIslandGenerator {
         groundProbe: Map<Long, Int>
     ): IslandPlan? {
         val rng = Random(seed)
-        val prof1 = buildProfile(primaryHolder)
-        val prof2 = buildProfile(secondaryHolder)
+        val prof1 = buildProfile(primaryHolder, cfg.integrateBetterEnd, cfg.integrateBetterNether)
+        val prof2 = buildProfile(secondaryHolder, cfg.integrateBetterEnd, cfg.integrateBetterNether)
 
         // Vanilla NormalNoise fields (continental, ridge/erosion, 3D cave cheese/spaghetti)
         val contNoise = NormalNoise.create(LegacyRandomSource(seed xor 0x13579BDF13579BDFL), -5, 1.0, 0.85, 0.55, 0.30)
@@ -1227,8 +1228,30 @@ object SkyIslandGenerator {
             }
         }
 
+        if (id.namespace == "betterend") {
+            return BiomeArchetype.END
+        }
+
+        if (id.namespace == "betternether") {
+            return when {
+                path.contains("soul") || path.contains("bone") -> BiomeArchetype.NETHER_SOUL_VALLEY
+                path.contains("crimson") || path.contains("wart") -> BiomeArchetype.NETHER_CRIMSON
+                path.contains("warped") -> BiomeArchetype.NETHER_WARPED
+                path.contains("delta") || path.contains("magma") -> BiomeArchetype.NETHER_BASALT
+                else -> BiomeArchetype.NETHER_WASTES
+            }
+        }
+
         // Fallback for modded biomes or custom datapack biome paths + BiomeTags + climate
         return when {
+            holder.`is`(BiomeTags.IS_END) -> BiomeArchetype.END
+            holder.`is`(BiomeTags.IS_NETHER) -> when {
+                path.contains("crimson") -> BiomeArchetype.NETHER_CRIMSON
+                path.contains("warped") -> BiomeArchetype.NETHER_WARPED
+                path.contains("soul") -> BiomeArchetype.NETHER_SOUL_VALLEY
+                path.contains("basalt") -> BiomeArchetype.NETHER_BASALT
+                else -> BiomeArchetype.NETHER_WASTES
+            }
             path.contains("cherry") || path.contains("sakura") -> BiomeArchetype.CHERRY
             path.contains("crimson") -> BiomeArchetype.NETHER_CRIMSON
             path.contains("warped") -> BiomeArchetype.NETHER_WARPED
@@ -1285,7 +1308,8 @@ object SkyIslandGenerator {
         }
     }
 
-    private fun buildProfile(holder: Holder<Biome>): BiomeProfile {
+    private fun buildProfile(holder: Holder<Biome>, integrateBetterEnd: Boolean = true, integrateBetterNether: Boolean = true): BiomeProfile {
+        val id = holder.unwrapKey().map { it.location() }.orElse(ResourceLocation.withDefaultNamespace("plains"))
         val arch = classifyArchetype(holder)
 
         val overworldOres = listOf(
@@ -1300,6 +1324,124 @@ object SkyIslandGenerator {
             Blocks.NETHER_GOLD_ORE.defaultBlockState(),
             Blocks.ANCIENT_DEBRIS.defaultBlockState()
         )
+
+        if (id.namespace == "betterend" && integrateBetterEnd && BetterModsCompat.hasBetterEnd) {
+            val p = id.path
+            val endStone = Blocks.END_STONE.defaultBlockState()
+            val top = when {
+                p.contains("amber") -> BetterModsCompat.stateOr("betterend", "amber_moss", endStone)
+                p.contains("chorus") -> BetterModsCompat.stateOr("betterend", "chorus_nylium", endStone)
+                p.contains("crystal") -> BetterModsCompat.stateOr("betterend", "crystal_moss", endStone)
+                p.contains("blossoming") -> BetterModsCompat.stateOr("betterend", "pink_moss", endStone)
+                p.contains("mushroom") -> BetterModsCompat.stateOr("betterend", "end_mycelium", endStone)
+                p.contains("shadow") -> BetterModsCompat.stateOr("betterend", "shadow_grass", endStone)
+                p.contains("lantern") || p.contains("glowing") || p.contains("umbrella") || p.contains("megalake") ->
+                    BetterModsCompat.stateOr("betterend", "end_moss", endStone)
+                p.contains("shrubland") -> BetterModsCompat.stateOr("betterend", "rutiscus", endStone)
+                p.contains("neon") || p.contains("oasis") -> BetterModsCompat.stateOr("betterend", "end_moss", endStone)
+                p.contains("dust") -> BetterModsCompat.stateOr("betterend", "endstone_dust", endStone)
+                p.contains("sulphur") -> BetterModsCompat.stateOr("betterend", "sulphuric_rock", endStone)
+                p.contains("umbra") -> BetterModsCompat.stateOr("betterend", "pallidium_full", endStone)
+                p.contains("painted") -> BetterModsCompat.stateOr("betterend", "endstone_dust", endStone)
+                p.contains("ice") -> Blocks.PACKED_ICE.defaultBlockState()
+                else -> BetterModsCompat.stateOr("betterend", "end_moss", endStone)
+            }
+            val deep = when {
+                p.contains("sulphur") -> BetterModsCompat.stateOr("betterend", "sulphuric_rock", endStone)
+                p.contains("painted") -> BetterModsCompat.stateOr("betterend", "flavolite", endStone)
+                p.contains("umbra") -> BetterModsCompat.stateOr("betterend", "umbralith", endStone)
+                p.contains("crystal") -> BetterModsCompat.stateOr("betterend", "violecite", endStone)
+                else -> endStone
+            }
+            val accent = when {
+                p.contains("crystal") -> BetterModsCompat.stateOr("betterend", "aurora_crystal", deep)
+                p.contains("sulphur") -> BetterModsCompat.stateOr("betterend", "brimstone", deep)
+                p.contains("painted") -> BetterModsCompat.stateOr("betterend", "violecite", deep)
+                else -> BetterModsCompat.stateOr("betterend", "flavolite", deep)
+            }
+            val allowWater = p.contains("megalake") || p.contains("mushroom") || p.contains("umbrella") ||
+                p.contains("oasis") || p.contains("sulphur") || p.contains("lantern")
+            val endOres = listOf(
+                BetterModsCompat.stateOr("betterend", "ender_ore", endStone),
+                BetterModsCompat.stateOr("betterend", "amber_ore", endStone),
+                BetterModsCompat.stateOr("betterend", "thallasium_ore", endStone)
+            )
+            return BiomeProfile(
+                arch,
+                top,
+                endStone,
+                deep,
+                endStone,
+                accent,
+                endOres,
+                Blocks.WATER.defaultBlockState(),
+                Blocks.LIGHT_BLUE_STAINED_GLASS.defaultBlockState(),
+                BetterModsCompat.stateOr("betterend", "umbrella_tree_membrane", Blocks.AIR.defaultBlockState()),
+                Blocks.AIR.defaultBlockState(),
+                emptyList(),
+                emptyList(),
+                BetterModsCompat.stateOr("betterend", "flavolite_bricks", Blocks.END_STONE_BRICKS.defaultBlockState()),
+                accent,
+                BetterModsCompat.stateOr("betterend", "end_lotus_planks", Blocks.END_STONE.defaultBlockState()),
+                BetterModsCompat.stateOr("betterend", "end_lotus_fence", Blocks.END_STONE_BRICK_WALL.defaultBlockState()),
+                Blocks.END_ROD.defaultBlockState(),
+                listOf(EntityType.ENDERMAN),
+                allowWater = allowWater,
+                allowLava = false,
+                allowHanging = false,
+                subThickness = 1
+            )
+        }
+
+        if (id.namespace == "betternether" && integrateBetterNether && BetterModsCompat.hasBetterNether) {
+            val p = id.path
+            val netherrack = Blocks.NETHERRACK.defaultBlockState()
+            val top = when {
+                p.contains("jungle") -> BetterModsCompat.stateOr("betternether", "jungle_grass", netherrack)
+                p.contains("mushroom") || p.contains("fungi") -> BetterModsCompat.stateOr("betternether", "nether_mycelium", netherrack)
+                p.contains("swamp") -> BetterModsCompat.stateOr("betternether", "swampland_grass", netherrack)
+                p.contains("grasslands") -> BetterModsCompat.stateOr("betternether", "netherrack_moss", netherrack)
+                p.contains("gravel") -> Blocks.GRAVEL.defaultBlockState()
+                p.contains("soul") -> Blocks.SOUL_SOIL.defaultBlockState()
+                p.contains("bone") -> Blocks.SOUL_SAND.defaultBlockState()
+                p.contains("crimson") -> Blocks.CRIMSON_NYLIUM.defaultBlockState()
+                p.contains("warped") -> Blocks.WARPED_NYLIUM.defaultBlockState()
+                p.contains("wart") -> Blocks.NETHER_WART_BLOCK.defaultBlockState()
+                p.contains("delta") -> Blocks.BASALT.defaultBlockState()
+                p.contains("magma") -> Blocks.NETHERRACK.defaultBlockState()
+                else -> BetterModsCompat.stateOr("betternether", "netherrack_moss", netherrack)
+            }
+            val sub = if (p.contains("bone") || p.contains("soul")) Blocks.SOUL_SOIL.defaultBlockState()
+            else if (p.contains("gravel")) Blocks.GRAVEL.defaultBlockState()
+            else if (p.contains("delta")) Blocks.BLACKSTONE.defaultBlockState()
+            else netherrack
+            val bnOres = netherOres + BetterModsCompat.stateOr("betternether", "cincinnasite_ore", Blocks.NETHER_GOLD_ORE.defaultBlockState())
+            return BiomeProfile(
+                arch,
+                top,
+                sub,
+                netherrack,
+                netherrack,
+                if (p.contains("magma")) Blocks.MAGMA_BLOCK.defaultBlockState() else Blocks.BASALT.defaultBlockState(),
+                bnOres,
+                Blocks.LAVA.defaultBlockState(),
+                Blocks.ORANGE_STAINED_GLASS.defaultBlockState(),
+                Blocks.WEEPING_VINES.defaultBlockState(),
+                Blocks.WEEPING_VINES_PLANT.defaultBlockState(),
+                emptyList(),
+                listOf(Blocks.RED_MUSHROOM.defaultBlockState(), Blocks.BROWN_MUSHROOM.defaultBlockState()),
+                BetterModsCompat.stateOr("betternether", "cincinnasite_bricks", Blocks.NETHER_BRICKS.defaultBlockState()),
+                Blocks.GILDED_BLACKSTONE.defaultBlockState(),
+                BetterModsCompat.stateOr("betternether", "stalagnate_planks", Blocks.CRIMSON_PLANKS.defaultBlockState()),
+                BetterModsCompat.stateOr("betternether", "stalagnate_fence", Blocks.NETHER_BRICK_FENCE.defaultBlockState()),
+                Blocks.GLOWSTONE.defaultBlockState(),
+                listOf(EntityType.STRIDER, EntityType.PIGLIN),
+                allowWater = false,
+                allowLava = true,
+                allowHanging = p.contains("jungle") || p.contains("crimson") || p.contains("upside_down"),
+                subThickness = if (p.contains("gravel") || p.contains("soul") || p.contains("delta")) 2 else 1
+            )
+        }
 
         return when (arch) {
             BiomeArchetype.CHERRY -> BiomeProfile(
@@ -2391,6 +2533,24 @@ object SkyIslandGenerator {
                 lantern = lantern,
                 hangingLantern = hangingLantern,
                 leafAccent = leafAccent,
+                useMossCarpets = false
+            )
+            BiomeArchetype.END -> PathPalette(
+                deckMain = BetterModsCompat.stateOr("betterend", "end_lotus_planks", Blocks.END_STONE_BRICKS.defaultBlockState()),
+                deckAged = BetterModsCompat.stateOr("betterend", "flavolite_bricks", Blocks.PURPUR_BLOCK.defaultBlockState()),
+                deckAccent = BetterModsCompat.stateOr("betterend", "end_lotus_stripped_log", Blocks.CHISELED_STONE_BRICKS.defaultBlockState()),
+                slabMain = BetterModsCompat.stateOr("betterend", "end_lotus_slab", Blocks.END_STONE_BRICK_SLAB.defaultBlockState()),
+                slabAged = BetterModsCompat.stateOr("betterend", "flavolite_bricks_slab", Blocks.PURPUR_SLAB.defaultBlockState()),
+                stairMain = BetterModsCompat.stateOr("betterend", "end_lotus_stairs", Blocks.END_STONE_BRICK_STAIRS.defaultBlockState()),
+                stairAged = BetterModsCompat.stateOr("betterend", "flavolite_bricks_stairs", Blocks.PURPUR_STAIRS.defaultBlockState()),
+                railMain = BetterModsCompat.stateOr("betterend", "end_lotus_fence", Blocks.END_STONE_BRICK_WALL.defaultBlockState()),
+                railAlt = BetterModsCompat.stateOr("betterend", "flavolite_bricks_wall", Blocks.END_STONE_BRICK_WALL.defaultBlockState()),
+                pillarBase = BetterModsCompat.stateOr("betterend", "end_lotus_log", Blocks.PURPUR_PILLAR.defaultBlockState()),
+                pillarShaft = BetterModsCompat.stateOr("betterend", "end_lotus_fence", Blocks.END_STONE_BRICK_WALL.defaultBlockState()),
+                beam = BetterModsCompat.stateOr("betterend", "end_lotus_stripped_log", Blocks.PURPUR_PILLAR.defaultBlockState()),
+                lantern = Blocks.END_ROD.defaultBlockState(),
+                hangingLantern = Blocks.SOUL_LANTERN.defaultBlockState().setValue(LanternBlock.HANGING, true),
+                leafAccent = BetterModsCompat.stateOr("betterend", "tenanea_leaves", Blocks.CHORUS_FLOWER.defaultBlockState()),
                 useMossCarpets = false
             )
             else -> PathPalette(
