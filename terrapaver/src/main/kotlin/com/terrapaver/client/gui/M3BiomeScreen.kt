@@ -754,7 +754,7 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         }
 
         val (dimMinY, dimMaxY) = activeDimBounds()
-        val vertCardH = if (cfg.verticalMode == BiomeVerticalMode.FULL_COLUMN) 70 else 142
+        val vertCardH = if (cfg.verticalMode == BiomeVerticalMode.FULL_HEIGHT) 70 else 142
         y = drawSectionCard(g, contentX, y, cardW, vertCardH, I18n.get("terrapaver.biome.sec.vertical"), t) { cx, cy, cw ->
             drawSegmentedEnum(
                 g, mouseX, mouseY, cx, cy, cw, 26,
@@ -765,7 +765,7 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
                 save()
             }
 
-            if (cfg.verticalMode == BiomeVerticalMode.SURFACE_ONLY) {
+            if (cfg.verticalMode == BiomeVerticalMode.SURFACE_BAND) {
                 drawSliderRow(
                     g, mouseX, mouseY, cx, cy + 34, cw,
                     I18n.get("terrapaver.biome.cfg.surf_down"), "${cfg.surfaceDepthDown} m",
