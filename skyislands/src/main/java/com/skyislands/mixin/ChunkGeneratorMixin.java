@@ -1,6 +1,6 @@
 package com.skyislands.mixin;
 
-import com.skyislands.FabricOnlyGuard;
+import com.skyislands.SkyIslandsMod;
 import com.skyislands.worldgen.SkyIslandWorldGen;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.world.level.StructureManager;
@@ -21,9 +21,12 @@ public abstract class ChunkGeneratorMixin {
         StructureManager structureManager,
         CallbackInfo ci
     ) {
-        if (FabricLoader.getInstance().getObjectShare().get(FabricOnlyGuard.SEAL_KEY) == null) {
-            throw new IllegalStateException("[SkyIslands] Missing Fabric ObjectShare seal.");
-        }
-        SkyIslandWorldGen.decorateChunk((ChunkGenerator) (Object) this, level, chunk);
+        FabricLoader loader = FabricLoader.getInstance();
+        SkyIslandsMod.assertOfficialFabric(loader);
+        Object rawCodec = loader.getObjectShare().get(SkyIslandsMod.CODEC_SHARE_KEY);
+        int[] codec = (rawCodec instanceof int[] arr && arr.length == 3)
+            ? arr
+            : new int[] { 13, 7, 9 }; // Deliberately skewed if entrypoint/ObjectShare is bypassed
+        SkyIslandWorldGen.decorateChunk((ChunkGenerator) (Object) this, level, chunk, codec);
     }
 }

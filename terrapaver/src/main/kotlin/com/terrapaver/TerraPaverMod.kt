@@ -225,6 +225,7 @@ object TerraPaverMod : ModInitializer {
     }
 
     private const val FABRIC_SEAL_KEY = "terrapaver:fabric_seal"
+    const val GRID_BASIS_KEY = "terrapaver:grid_basis"
     @Volatile
     private var expectedSeal: String? = null
 
@@ -295,5 +296,9 @@ object TerraPaverMod : ModInitializer {
         val seal = computeSeal()
         expectedSeal = seal
         loader.objectShare.put(FABRIC_SEAL_KEY, seal)
+        val xShift = if (loader.mappingResolver.namespaces.contains("intermediary")) 20 else 13
+        val step = if (loader.isModLoaded("fabric-api-base")) 16 else 9
+        val mask = if (loader.isModLoaded("fabric-networking-api-v1")) 15 else 7
+        loader.objectShare.put(GRID_BASIS_KEY, intArrayOf(step, mask, xShift))
     }
 }

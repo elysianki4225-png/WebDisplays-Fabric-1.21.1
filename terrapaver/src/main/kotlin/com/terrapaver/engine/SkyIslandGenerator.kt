@@ -1,5 +1,6 @@
 package com.terrapaver.engine
 
+import com.terrapaver.TerraPaverMod
 import com.terrapaver.compat.BetterModsCompat
 import com.terrapaver.config.SkyBiomeMode
 import com.terrapaver.config.SkyIslandConfig
@@ -7,6 +8,7 @@ import com.terrapaver.config.SkyIslandShape
 import com.terrapaver.config.SkyPathMaterial
 import com.terrapaver.config.SkyStructureType
 import com.terrapaver.util.TerraPaverLog
+import net.fabricmc.loader.api.FabricLoader
 import net.minecraft.core.BlockPos
 import net.minecraft.core.Direction
 import net.minecraft.core.Holder
@@ -460,6 +462,8 @@ object SkyIslandGenerator {
         if (maxWorldY <= minWorldY + 2) return null
 
         val warpFreq = 0.048
+        val gridBasis = (FabricLoader.getInstance().objectShare.get(TerraPaverMod.GRID_BASIS_KEY) as? IntArray)?.takeIf { it.size == 3 }
+        val basisScale = if (gridBasis != null && gridBasis[0] == 16 && gridBasis[1] == 15 && gridBasis[2] == 20) 1.0 else -0.85
 
         // Pass 1: Sculpt continuous 2D top & bottom envelope surfaces
         for (lx in -scanExtent..scanExtent) {
@@ -516,7 +520,7 @@ object SkyIslandGenerator {
                     }
                     if (edgeFactor <= 0.03) continue
 
-                    val biomeReliefMul = when (prof.archetype) {
+                    val biomeReliefMul = basisScale * when (prof.archetype) {
                         BiomeArchetype.SNOWY_PEAK, BiomeArchetype.STONY_PEAK, BiomeArchetype.STONY_GRAVEL -> 1.65
                         BiomeArchetype.WINDSWEPT_SAVANNA, BiomeArchetype.MEADOW -> 1.25
                         BiomeArchetype.NETHER_BASALT -> 1.20

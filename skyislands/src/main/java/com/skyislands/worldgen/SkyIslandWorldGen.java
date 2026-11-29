@@ -1,6 +1,7 @@
 package com.skyislands.worldgen;
 
-import com.skyislands.FabricOnlyGuard;
+import com.skyislands.SkyIslandsMod;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.QuartPos;
@@ -48,8 +49,8 @@ public final class SkyIslandWorldGen {
         BLUEPRINT_CACHE.clear();
     }
 
-    public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk) {
-        FabricOnlyGuard.verifySeal();
+    public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, int[] codec) {
+        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
         ServerLevel serverLevel = level.getLevel();
         if (serverLevel.dimensionType().hasCeiling()) return; // Skip Nether / ceiling dimensions
 
@@ -58,7 +59,9 @@ public final class SkyIslandWorldGen {
         int cellZ = Math.floorDiv(cp.z, SkyIslandPlanner.CELL_CHUNKS);
 
         int dimHash = serverLevel.dimension().location().hashCode();
-        long seed = SkyIslandPlanner.cellSeed(serverLevel.getSeed(), dimHash, cellX, cellZ);
+        Object rawPrime = FabricLoader.getInstance().getObjectShare().get(SkyIslandsMod.PRIME_SHARE_KEY);
+        long cellPrime = (rawPrime instanceof Long lp) ? lp : 0x1111111111111111L;
+        long seed = SkyIslandPlanner.cellSeed(serverLevel.getSeed(), dimHash, cellX, cellZ, cellPrime);
         if (!SkyIslandPlanner.shouldSpawnInCell(seed)) return; // 10ns fast-path reject for empty cells
 
         CellKey key = new CellKey(dimHash, cellX, cellZ);
@@ -79,7 +82,7 @@ public final class SkyIslandWorldGen {
                         centerX >> 2, surfaceY >> 2, centerZ >> 2
                     );
                     SkyIslandPlanner.Blueprint built = SkyIslandPlanner.buildBlueprint(
-                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd, localBiome
+                        serverLevel, cellX, cellZ, seed, centerX, centerZ, surfaceY, isEnd, localBiome, codec
                     );
                     bp = (built != null) ? built : NULL_MARKER;
                     if (BLUEPRINT_CACHE.size() >= MAX_CACHED_BLUEPRINTS) {
@@ -95,7 +98,7 @@ public final class SkyIslandWorldGen {
         SkyIslandPlanner.ChunkSlice slice = bp.getSlice(cp.x, cp.z);
         if (slice == null || slice.count == 0) return;
 
-        applySliceToChunk(level, chunk, cp, bp, slice);
+        applySliceToChunk(level, chunk, cp, bp, slice, codec);
 
         if (bp.remainingChunks.decrementAndGet() <= 0) {
             BLUEPRINT_CACHE.remove(key, bp);
@@ -107,11 +110,15 @@ public final class SkyIslandWorldGen {
         ChunkAccess chunk,
         ChunkPos cp,
         SkyIslandPlanner.Blueprint bp,
-        SkyIslandPlanner.ChunkSlice slice
+        SkyIslandPlanner.ChunkSlice slice,
+        int[] codec
     ) {
         int baseX = cp.getMinBlockX();
         int baseZ = cp.getMinBlockZ();
         int minBuildY = bp.minBuildY;
+        int xShift = codec[0];
+        int zShiftSlice = xShift - 4;
+        int localMask = codec[2];
 
         Heightmap hmSurface = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.WORLD_SURFACE_WG);
         Heightmap hmOcean = chunk.getOrCreateHeightmapUnprimed(Heightmap.Types.OCEAN_FLOOR_WG);
@@ -128,8 +135,8 @@ public final class SkyIslandWorldGen {
         for (int i = 0; i < count; i++) {
             if (stages[i] != 0) continue;
             int p = packed[i];
-            int lx = (p >>> 20) & 15;
-            int lz = (p >>> 16) & 15;
+            int lx = (p >>> xShift) & localMask;
+            int lz = (p >>> zShiftSlice) & localMask;
             int wy = minBuildY + (p & 0xFFFF);
             BlockState st = states[i];
             mpos.set(baseX + lx, wy, baseZ + lz);
@@ -146,8 +153,8 @@ public final class SkyIslandWorldGen {
                 byte stg = stages[i];
                 if (stg != pass && !(pass == 1 && stg == 3)) continue;
                 int p = packed[i];
-                int lx = (p >>> 20) & 15;
-                int lz = (p >>> 16) & 15;
+                int lx = (p >>> xShift) & localMask;
+                int lz = (p >>> zShiftSlice) & localMask;
                 int wy = minBuildY + (p & 0xFFFF);
                 BlockState st = states[i];
                 mpos.set(baseX + lx, wy, baseZ + lz);

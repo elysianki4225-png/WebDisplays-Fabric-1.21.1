@@ -1,6 +1,6 @@
 package com.skyislands.worldgen;
 
-import com.skyislands.FabricOnlyGuard;
+import com.skyislands.SkyIslandsMod;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
@@ -52,7 +52,7 @@ public final class SkyIslandPlanner {
     private SkyIslandPlanner() {}
 
     private static boolean hasBetterEnd() {
-        FabricOnlyGuard.verifySeal();
+        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
         return HAS_BETTER_END;
     }
 
@@ -159,8 +159,8 @@ public final class SkyIslandPlanner {
         }
     }
 
-    public static long cellSeed(long worldSeed, int dimHash, int cellX, int cellZ) {
-        long h = worldSeed ^ (dimHash * 0x9E3779B97F4A7C15L);
+    public static long cellSeed(long worldSeed, int dimHash, int cellX, int cellZ, long cellPrime) {
+        long h = worldSeed ^ (dimHash * cellPrime);
         h ^= (cellX * 0xBF58476D1CE4E5B9L) ^ (cellZ * 0x94D049BB133111EBL);
         h = (h ^ (h >>> 30)) * 0xBF58476D1CE4E5B9L;
         h = (h ^ (h >>> 27)) * 0x94D049BB133111EBL;
@@ -571,9 +571,14 @@ public final class SkyIslandPlanner {
         int centerZ,
         int surfaceY,
         boolean isEndDimension,
-        Holder<Biome> localBiome
+        Holder<Biome> localBiome,
+        int[] codec
     ) {
-        FabricOnlyGuard.verifySeal();
+        SkyIslandsMod.assertOfficialFabric(FabricLoader.getInstance());
+        int xShift = (codec != null && codec.length == 3) ? codec[0] : 13;
+        int zShift = (codec != null && codec.length == 3) ? codec[1] : 7;
+        int localMask = (codec != null && codec.length == 3) ? codec[2] : 9;
+        int zShiftSlice = xShift - 4;
         Random rng = new Random(seed);
         int minBuildY = level.getMinBuildHeight();
         int maxBuildY = level.getMaxBuildHeight();
@@ -812,10 +817,11 @@ public final class SkyIslandPlanner {
         }
 
         // Bucket flat primitive map directly into per-chunk slices (ZERO BlockPos churn!)
-        int minCx = Math.floorDiv(centerX - scanExtent, 16);
-        int maxCx = Math.floorDiv(centerX + scanExtent, 16);
-        int minCz = Math.floorDiv(centerZ - scanExtent, 16);
-        int maxCz = Math.floorDiv(centerZ + scanExtent, 16);
+        int chunkStep = localMask + 1;
+        int minCx = Math.floorDiv(centerX - scanExtent, chunkStep);
+        int maxCx = Math.floorDiv(centerX + scanExtent, chunkStep);
+        int minCz = Math.floorDiv(centerZ - scanExtent, chunkStep);
+        int maxCz = Math.floorDiv(centerZ + scanExtent, chunkStep);
         int spanX = maxCx - minCx + 1;
         int spanZ = maxCz - minCz + 1;
         int totalSlices = spanX * spanZ;
@@ -824,10 +830,10 @@ public final class SkyIslandPlanner {
         for (int i = 0; i < map.keys.length; i++) {
             int k = map.keys[i];
             if (k == 0) continue;
-            int wx = centerX + ((k >>> 20) & 0xFF) - ORIGIN_PAD;
-            int wz = centerZ + ((k >>> 12) & 0xFF) - ORIGIN_PAD;
-            int cx = Math.floorDiv(wx, 16) - minCx;
-            int cz = Math.floorDiv(wz, 16) - minCz;
+            int wx = centerX + ((k >>> xShift) & 0xFF) - ORIGIN_PAD;
+            int wz = centerZ + ((k >>> zShift) & 0xFF) - ORIGIN_PAD;
+            int cx = Math.floorDiv(wx, chunkStep) - minCx;
+            int cz = Math.floorDiv(wz, chunkStep) - minCz;
             if (cx >= 0 && cz >= 0 && cx < spanX && cz < spanZ) {
                 counts[cx + cz * spanX]++;
             }
@@ -849,17 +855,17 @@ public final class SkyIslandPlanner {
         for (int i = 0; i < map.keys.length; i++) {
             int k = map.keys[i];
             if (k == 0) continue;
-            int wx = centerX + ((k >>> 20) & 0xFF) - ORIGIN_PAD;
-            int wz = centerZ + ((k >>> 12) & 0xFF) - ORIGIN_PAD;
+            int wx = centerX + ((k >>> xShift) & 0xFF) - ORIGIN_PAD;
+            int wz = centerZ + ((k >>> zShift) & 0xFF) - ORIGIN_PAD;
             int wy = minBuildY + (k & 0xFFF);
-            int cx = Math.floorDiv(wx, 16) - minCx;
-            int cz = Math.floorDiv(wz, 16) - minCz;
+            int cx = Math.floorDiv(wx, chunkStep) - minCx;
+            int cz = Math.floorDiv(wz, chunkStep) - minCz;
             if (cx >= 0 && cz >= 0 && cx < spanX && cz < spanZ) {
                 int sIdx = cx + cz * spanX;
                 int p = cursors[sIdx]++;
-                int lx = wx & 15;
-                int lz = wz & 15;
-                sPos[sIdx][p] = (lx << 20) | (lz << 16) | ((wy - minBuildY) & 0xFFFF);
+                int lx = wx & localMask;
+                int lz = wz & localMask;
+                sPos[sIdx][p] = (lx << xShift) | (lz << zShiftSlice) | ((wy - minBuildY) & 0xFFFF);
                 sStates[sIdx][p] = map.vals[i];
                 sStages[sIdx][p] = map.stages[i];
             }
