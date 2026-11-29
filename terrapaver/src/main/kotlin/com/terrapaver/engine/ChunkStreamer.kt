@@ -22,6 +22,10 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
     private val forcedChunks = LinkedHashSet<Long>()
     private val mutablePos = BlockPos.MutableBlockPos()
 
+    val minBuildHeight: Int get() = level.minBuildHeight
+    val maxBuildHeight: Int get() = level.maxBuildHeight
+    val hasCeiling: Boolean get() = level.dimensionType().hasCeiling
+
     private fun chunkKey(cx: Int, cz: Int): Long = (cx.toLong() shl 32) or (cz.toLong() and 0xFFFFFFFFL)
 
     fun ensureLoaded(blockX: Int, blockZ: Int): Boolean {
@@ -35,6 +39,9 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
             level.chunkSource.getChunk(cx, cz, ChunkStatus.FULL, true)
             level.setChunkForced(cx, cz, true)
             forcedChunks.add(key)
+            if (forcedChunks.size > 48) {
+                trimDistantChunks(cx, cz)
+            }
         }
         return true
     }
@@ -81,11 +88,12 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
         forcedChunks.clear()
     }
 
-    fun sampleColumn(x: Int, z: Int): ColumnSample {
+    fun sampleColumn(x: Int, z: Int, hintY: Int? = null): ColumnSample {
         ensureLoaded(x, z)
         val noLeavesH = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z)
         val worldSurfH = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z)
         val minY = level.minBuildHeight
+        val maxY = level.maxBuildHeight - 1
 
         var waterTopY = minY
         var hasLiquid = false
@@ -93,13 +101,49 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
         var groundY = minY
         var surfaceBlock: BlockState = Blocks.GRASS_BLOCK.defaultBlockState()
 
-        val scanStart = (maxOf(noLeavesH, worldSurfH) + 3).coerceAtMost(level.maxBuildHeight - 1)
+        var scanStart = (maxOf(noLeavesH, worldSurfH) + 3).coerceAtMost(maxY)
+
+        // Handle Nether / ceiling dimensions AND ground roads passing underneath floating sky islands or cliff arches!
+        if (hintY != null) {
+            val cappedHint = (hintY + 28).coerceIn(minY, maxY)
+            if (hasCeiling) {
+                // Find open air pocket near hintY so we don't snap to the y=127 bedrock ceiling
+                var airStart = cappedHint
+                var foundAir = false
+                for (y in (hintY + 24).coerceAtMost(maxY) downTo (hintY - 12).coerceAtLeast(minY)) {
+                    mutablePos.set(x, y, z)
+                    val st = level.getBlockState(mutablePos)
+                    if (st.isAir || !st.fluidState.isEmpty || isTreeOrFoliage(st)) {
+                        airStart = y
+                        foundAir = true
+                        break
+                    }
+                }
+                scanStart = if (foundAir) airStart else cappedHint
+            } else if (scanStart > hintY + 34) {
+                // Check if there is a wide air gap (e.g. a floating sky island overhead) separating hintY from worldSurfH
+                var gapBlocks = 0
+                for (y in (hintY + 12).coerceAtMost(scanStart) downTo (hintY + 1).coerceAtLeast(minY)) {
+                    mutablePos.set(x, y, z)
+                    if (level.getBlockState(mutablePos).isAir) {
+                        gapBlocks++
+                    } else {
+                        break
+                    }
+                }
+                if (gapBlocks >= 8) {
+                    scanStart = (hintY + 12).coerceAtMost(maxY)
+                }
+            }
+        } else if (hasCeiling) {
+            scanStart = (maxY - 8).coerceAtMost(118)
+        }
 
         for (y in scanStart downTo minY) {
             mutablePos.set(x, y, z)
             val state = level.getBlockState(mutablePos)
-            if (state.`is`(Blocks.SNOW)) {
-                hasSnowCover = true
+            if (state.`is`(Blocks.SNOW) || state.`is`(Blocks.POWDER_SNOW) || state.`is`(Blocks.LILY_PAD)) {
+                if (state.`is`(Blocks.SNOW)) hasSnowCover = true
                 continue
             }
             if (!state.fluidState.isEmpty || isFrozenWaterSurface(state, x, y, z)) {
@@ -115,7 +159,8 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
         }
 
         if (groundY <= minY) {
-            groundY = (level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) - 1).coerceAtLeast(minY)
+            val oceanY = (level.getHeight(Heightmap.Types.OCEAN_FLOOR, x, z) - 1).coerceAtLeast(minY)
+            groundY = if (hasLiquid) (waterTopY - 4).coerceAtLeast(minY) else oceanY
         }
 
         return ColumnSample(
@@ -129,11 +174,13 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
     }
 
     private fun isFrozenWaterSurface(state: BlockState, x: Int, y: Int, z: Int): Boolean {
-        if (!state.`is`(Blocks.ICE) && !state.`is`(Blocks.FROSTED_ICE) && !state.`is`(Blocks.PACKED_ICE)) {
+        if (!state.`is`(Blocks.ICE) && !state.`is`(Blocks.FROSTED_ICE) &&
+            !state.`is`(Blocks.PACKED_ICE) && !state.`is`(Blocks.BLUE_ICE)
+        ) {
             return false
         }
-        // Check if water sits beneath the ice sheet (frozen river/lake!)
-        for (dy in 1..3) {
+        // Check if water sits beneath the ice sheet (frozen river/lake/glacier!)
+        for (dy in 1..6) {
             if (y - dy < level.minBuildHeight) break
             mutablePos.set(x, y - dy, z)
             val below = level.getBlockState(mutablePos)
@@ -170,6 +217,8 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
                 b == Blocks.BAMBOO ||
                 b == Blocks.SUGAR_CANE ||
                 b == Blocks.VINE ||
+                b == Blocks.CAVE_VINES ||
+                b == Blocks.CAVE_VINES_PLANT ||
                 b == Blocks.MOSS_CARPET ||
                 b == Blocks.SHORT_GRASS ||
                 b == Blocks.TALL_GRASS ||
@@ -184,12 +233,15 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
                 b == Blocks.SWEET_BERRY_BUSH ||
                 b == Blocks.HANGING_ROOTS ||
                 b == Blocks.GLOW_LICHEN ||
-                b == Blocks.COCOA
+                b == Blocks.COCOA ||
+                b == Blocks.LILY_PAD ||
+                b == Blocks.BIG_DRIPLEAF ||
+                b == Blocks.SMALL_DRIPLEAF
         }
 
         fun isTerrainSolid(state: BlockState): Boolean {
             if (state.isAir || !state.fluidState.isEmpty) return false
-            if (state.`is`(Blocks.SNOW) || isTreeOrFoliage(state)) return false
+            if (state.`is`(Blocks.SNOW) || state.`is`(Blocks.POWDER_SNOW) || isTreeOrFoliage(state)) return false
             if (state.`is`(BlockTags.FENCES) || state.`is`(BlockTags.WALLS) || state.`is`(BlockTags.PLANKS)) return false
             if (state.isSolidRender(EmptyGetter, BlockPos.ZERO)) return true
             val b = state.block
