@@ -28,15 +28,17 @@ object PavingHudOverlay {
             val x = (screenW - cardW) / 2
             val y = 10
 
-            M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 16, 3)
-            M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 16, theme.surface)
-            M3Draw.strokeRoundedRect(g, x, y, cardW, cardH, 16, M3Theme.withAlpha(theme.outlineVariant, 170), 0.9f)
+            M3Draw.drawGlassPanel(
+                g, x, y, cardW, cardH, 16, theme,
+                elevated = true, topCol = theme.glassTop, botCol = theme.glassBottom, shadowLayers = 3
+            )
 
             val dotColor = when {
                 st.paused -> 0xFFF57C00.toInt()
                 st.phase == TerraPaverNet.S2CPavingStatus.PHASE_DONE -> 0xFF146C2E.toInt()
                 else -> theme.primary
             }
+            M3Draw.fillCircleF(g, x + 16f, y + 15f, 6.5f, M3Theme.withAlpha(dotColor, 65))
             M3Draw.fillCircleF(g, x + 16f, y + 15f, 4.2f, dotColor)
 
             val label = I18n.get(st.statusKey)
@@ -79,10 +81,12 @@ object PavingHudOverlay {
         val x = (screenW - cardW) / 2
         val y = 10
 
-        M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 14, 3)
-        M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 14, theme.surface)
-        M3Draw.strokeRoundedRect(g, x, y, cardW, cardH, 14, M3Theme.withAlpha(theme.outlineVariant, 170), 0.9f)
+        M3Draw.drawGlassPanel(
+            g, x, y, cardW, cardH, 14, theme,
+            elevated = true, topCol = theme.glassTop, botCol = theme.glassBottom, shadowLayers = 3
+        )
 
+        M3Draw.fillCircleF(g, x + 14f, y + 12f, 7f, M3Theme.withAlpha(theme.primary, 65))
         M3Draw.fillCircleF(g, x + 14f, y + 12f, 4.5f, theme.primary)
         g.drawString(font, M3Draw.fitText(font, line1, cardW - 32), x + 24, y + 8, theme.onSurface, false)
         g.drawString(font, M3Draw.fitText(font, line2, cardW - 22), x + 12, y + 20, theme.onSurfaceVariant, false)

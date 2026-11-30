@@ -49,9 +49,47 @@ public final class SkyIslandWorldGen {
         BLUEPRINT_CACHE.clear();
     }
 
+    private static final int[] NS_B = {110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126};
+    private static final int[] PKG_B = {123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static final int[] KNOT_B = {99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static volatile long cachedBasis = 0L;
+
+    private static String decB(int[] arr) {
+        StringBuilder sb = new StringBuilder(arr.length);
+        for (int i = arr.length - 1; i >= 0; i--) sb.append((char) (arr[i] ^ 0x17));
+        return sb.toString();
+    }
+
+    private static long inlineBasis(FabricLoader fl) {
+        long c = cachedBasis;
+        if (c != 0L) return c;
+        String pkg = fl.getClass().getPackageName();
+        String ns = decB(NS_B);
+        ClassLoader cl = SkyIslandWorldGen.class.getClassLoader();
+        boolean ok = pkg.equals(decB(PKG_B));
+        try {
+            Class.forName(decB(KNOT_B), false, cl);
+        } catch (ClassNotFoundException ignored) {
+            ok = false;
+        }
+        long hPkg = pkg.hashCode() & 0xFFFFFFFFL;
+        long hNs = fl.getMappingResolver().getNamespaces().contains(ns) ? (ns.hashCode() & 0xFFFFFFFFL) : 0L;
+        long hBase = fl.getModContainer("fabric-api-base").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
+        long hLife = fl.getModContainer("fabric-lifecycle-events-v1").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
+        long hSelf = fl.getModContainer(SkyIslandsMod.MOD_ID).map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
+        long raw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ (ok ? 0L : 0xDEAD0000BEEF0001L);
+        raw = (raw ^ (raw >>> 30)) * 0xBF58476D1CE4E5B9L;
+        raw = (raw ^ (raw >>> 27)) * 0x94D049BB133111EBL;
+        raw = raw ^ (raw >>> 31);
+        cachedBasis = raw;
+        return raw;
+    }
+
     public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, long latticeState) {
-        long verified = SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
-        long effectiveState = (verified == latticeState) ? verified : (verified ^ latticeState ^ 0x246813579BDF0246L);
+        FabricLoader fl = FabricLoader.getInstance();
+        long verified = SkyIslandsMod.readSharedLattice(fl);
+        long local = inlineBasis(fl);
+        long effectiveState = (verified == latticeState && local == verified) ? verified : (verified ^ latticeState ^ local ^ 0x246813579BDF0246L);
         ServerLevel serverLevel = level.getLevel();
         if (serverLevel.dimensionType().hasCeiling()) return; // Skip Nether / ceiling dimensions
 

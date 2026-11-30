@@ -93,7 +93,7 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
     private fun theme(): M3Palette = M3Theme.get(cfg.m3SeedTheme)
 
     override fun renderBackground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        g.fill(0, 0, width, height, 0x550B1018)
+        M3Draw.drawGlassBackdrop(g, width, height, winX, winY, winW, winH, theme())
     }
 
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -105,9 +105,10 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         clipTop = 0
         clipBottom = height
 
-        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
-        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180))
+        M3Draw.drawGlassPanel(
+            g, winX, winY, winW, winH, 20, t,
+            elevated = true, topCol = t.glassTop, botCol = t.glassBottom, shadowLayers = 4
+        )
 
         val barH = 40
         val footerH = 44
@@ -158,8 +159,10 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
     }
 
     private fun renderTopAppBar(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, t: M3Palette) {
-        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
+        val barDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 48) else M3Theme.withAlpha(t.rimHighlight, 175)
+        g.fill(winX + 14, winY + barH, winX + winW - 14, winY + barH + 1, barDiv)
 
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 6, M3Theme.withAlpha(t.primary, 65))
         M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, t.primary)
 
         val closeSize = 24
@@ -170,16 +173,20 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val titleStr = M3Draw.fitText(font, I18n.get("terrapaver.gui.title"), titleMaxW)
         g.drawString(font, titleStr, winX + 32, winY + (barH - 8) / 2, t.onSurface, false)
 
-        // 4 discreet M3 seed dots
-        val seedColors = intArrayOf(0xFF0B57D0.toInt(), 0xFF6750A4.toInt(), 0xFF006A60.toInt(), 0xFF984716.toInt())
+        // 4 Glassmorphism theme dots (Frost Crystal, Aurora Glass, Jade Mist, Obsidian Dark Glass)
+        val seedColors = intArrayOf(0xFF0A84FF.toInt(), 0xFF7C3AED.toInt(), 0xFF0D9488.toInt(), 0xFF0F172A.toInt())
         val seedStartX = closeX - seedAreaW - 4
         val seedCy = winY + barH / 2
         for (i in seedColors.indices) {
             val sx = seedStartX + i * 18
             if (cfg.m3SeedTheme == i) {
                 M3Draw.fillCircle(g, sx + 7, seedCy, 7, t.primaryContainer)
+                M3Draw.strokeRoundedRect(g, sx, seedCy - 7, 14, 14, 7, t.rimHighlight, 0.9f)
             }
             M3Draw.fillCircle(g, sx + 7, seedCy, 4, seedColors[i])
+            if (i == 3) {
+                M3Draw.strokeRoundedRect(g, sx + 3, seedCy - 4, 8, 8, 4, 0xFF38BDF8.toInt(), 0.9f)
+            }
             registerClick(sx, seedCy - 7, 14, 14) {
                 cfg.m3SeedTheme = i
                 save()
@@ -187,7 +194,14 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         }
 
         val closeHov = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
-        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (closeHov) t.surfaceHigh else t.surfaceContainer)
+        M3Draw.fillRoundedRect(
+            g, closeX, closeY, closeSize, closeSize, 9,
+            if (closeHov) t.surfaceHigh else M3Theme.withAlpha(t.surfaceContainer, 185)
+        )
+        M3Draw.strokeGlassBevelF(
+            g, closeX.toFloat(), closeY.toFloat(), closeSize.toFloat(), closeSize.toFloat(), 9f,
+            t.rimHighlight, M3Theme.withAlpha(t.outline, 100), 0.85f
+        )
         g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
         registerClick(closeX, closeY, closeSize, closeSize) {
             save()
@@ -199,7 +213,8 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val railX = winX + 6
         val railY = winY + barH + 6
         val railH = winH - barH - footerH - 12
-        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
+        val railDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 44) else M3Theme.withAlpha(t.rimHighlight, 165)
+        g.fill(winX + railW, winY + barH + 6, winX + railW + 1, winY + winH - footerH - 6, railDiv)
 
         val tabs = arrayOf(
             "terrapaver.tab.overview",
@@ -215,16 +230,20 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             val pillH = 34
             val hovered = mouseX in railX..(railX + pillW) && mouseY in iy..(iy + pillH)
 
-            val bg = when {
-                selected -> t.primaryContainer
-                hovered -> t.surfaceContainer
-                else -> 0x00000000
-            }
-            if (bg != 0) {
-                M3Draw.fillRoundedRect(g, railX, iy, pillW, pillH, 10, bg)
-            }
             if (selected) {
+                M3Draw.fillGradientRoundedRect(
+                    g, railX, iy, pillW, pillH, 11,
+                    M3Theme.blend(t.primaryContainer, 0xFFFFFFFF.toInt(), if (t.isDark) 0.08f else 0.18f),
+                    t.primaryContainer
+                )
+                M3Draw.strokeGlassBevelF(
+                    g, railX.toFloat(), iy.toFloat(), pillW.toFloat(), pillH.toFloat(), 11f,
+                    t.rimHighlight, M3Theme.withAlpha(t.primary, 110), 0.9f
+                )
                 M3Draw.fillRoundedRect(g, railX + 2, iy + 8, 3, pillH - 16, 2, t.primary)
+            } else if (hovered) {
+                M3Draw.fillRoundedRect(g, railX, iy, pillW, pillH, 11, M3Theme.withAlpha(t.surfaceContainer, 180))
+                M3Draw.strokeRoundedRect(g, railX, iy, pillW, pillH, 11, M3Theme.withAlpha(t.rimHighlight, 115), 0.75f)
             }
 
             val label = M3Draw.fitText(font, I18n.get(tabs[i]), pillW - 12)
@@ -246,7 +265,8 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
     private fun renderFooterBar(g: GuiGraphics, mouseX: Int, mouseY: Int, footerH: Int, t: M3Palette) {
         val fy = winY + winH - footerH
-        g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
+        val footDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 48) else M3Theme.withAlpha(t.rimHighlight, 175)
+        g.fill(winX + 14, fy, winX + winW - 14, fy + 1, footDiv)
 
         val btnY = fy + 9
         val resetLbl = I18n.get("terrapaver.action.reset")
@@ -310,7 +330,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val wps = ClientPavingState.waypoints
         val card1H = 128
         M3Draw.drawCard(g, x, y, leftW, card1H, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, x, y, leftW, card1H, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.overview.route_title"), leftW - 24), x + 12, y + 10, t.onSurface, false)
 
         val wpSummary = if (wps.isEmpty()) {
@@ -380,7 +399,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val progY = y + card1H + 10
         val progH = max(112, viewportH - card1H - 10)
         M3Draw.drawCard(g, x, progY, leftW, progH, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, x, progY, leftW, progH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         g.drawString(font, M3Draw.fitText(font, I18n.get("terrapaver.overview.progress_title"), leftW - 24), x + 12, progY + 10, t.onSurface, false)
 
         val statusLabel = if (st != null) I18n.get(st.statusKey) else I18n.get("terrapaver.status.ready")
@@ -416,7 +434,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val rightY = if (stacked) leftBottom + 10 else y
         val rightH = if (stacked) 220 else max(250, viewportH)
         M3Draw.drawCard(g, rightX, rightY, rightW, rightH, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, rightX, rightY, rightW, rightH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         M3Draw.drawCrossSectionPreview(
             g, font,
             rightX + 8, rightY + 8, rightW - 16, (rightH - 76).coerceAtLeast(96),
@@ -449,7 +466,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         calcH += 10
 
         M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         var cy = y + 12
 
         g.drawString(font, I18n.get("terrapaver.cfg.mode"), x + 14, cy, t.onSurface, false)
@@ -598,7 +614,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         calcH += 8
 
         M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         var cy = y + 10
 
         g.drawString(font, I18n.get("terrapaver.cfg.obstacle"), x + 14, cy, t.onSurface, false)
@@ -761,7 +776,6 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         if (showCutThresh) calcH += 29
 
         M3Draw.drawCard(g, x, y, w, calcH, t, elevated = true)
-        M3Draw.strokeRoundedRect(g, x, y, w, calcH, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
         var cy = y + 12
 
         cy = drawSliderRow(
@@ -846,12 +860,32 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val hovered = enabled && mouseX in x..(x + w) && mouseY in y..(y + h)
         val r = h / 2
 
-        val bg = when {
-            !enabled -> M3Theme.withAlpha(t.onSurface, 26)
-            style == ButtonStyle.FILLED -> if (hovered) M3Theme.blend(t.primary, 0xFF000000.toInt(), 0.12f) else t.primary
-            style == ButtonStyle.TONAL -> if (hovered) M3Theme.blend(t.secondaryContainer, t.primary, 0.12f) else t.secondaryContainer
-            style == ButtonStyle.DANGER -> if (hovered) M3Theme.blend(t.errorContainer, t.error, 0.12f) else t.errorContainer
-            else -> if (hovered) M3Theme.withAlpha(t.primary, 20) else 0x00000000
+        val bgTop: Int
+        val bgBot: Int
+        when {
+            !enabled -> {
+                bgTop = M3Theme.withAlpha(t.onSurface, 22)
+                bgBot = M3Theme.withAlpha(t.onSurface, 16)
+            }
+            style == ButtonStyle.FILLED -> {
+                val base = if (hovered) M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.14f) else t.primary
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.18f)
+                bgBot = M3Theme.blend(base, 0xFF000000.toInt(), 0.08f)
+            }
+            style == ButtonStyle.TONAL -> {
+                val base = if (hovered) M3Theme.blend(t.secondaryContainer, t.primary, 0.16f) else t.secondaryContainer
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), if (t.isDark) 0.06f else 0.18f)
+                bgBot = base
+            }
+            style == ButtonStyle.DANGER -> {
+                val base = if (hovered) M3Theme.blend(t.errorContainer, t.error, 0.14f) else t.errorContainer
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.10f)
+                bgBot = base
+            }
+            else -> {
+                bgTop = if (hovered) M3Theme.withAlpha(t.primary, 32) else M3Theme.withAlpha(t.surfaceLow, 110)
+                bgBot = if (hovered) M3Theme.withAlpha(t.primary, 18) else M3Theme.withAlpha(t.surfaceContainer, 90)
+            }
         }
         val fg = when {
             !enabled -> M3Theme.withAlpha(t.onSurface, 100)
@@ -861,11 +895,11 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             else -> t.primary
         }
 
-        if (bg != 0) {
-            M3Draw.fillRoundedRect(g, x, y, w, h, r, bg)
-        }
-        if (style == ButtonStyle.OUTLINED) {
-            M3Draw.strokeRoundedRect(g, x, y, w, h, r, if (enabled) t.outline else t.outlineVariant)
+        M3Draw.fillGradientRoundedRect(g, x, y, w, h, r, bgTop, bgBot)
+        if (enabled) {
+            val rimTop = if (style == ButtonStyle.FILLED) M3Theme.withAlpha(0xFFFFFFFF.toInt(), 150) else t.rimHighlight
+            val rimBot = if (style == ButtonStyle.OUTLINED) M3Theme.withAlpha(t.outline, 150) else M3Theme.withAlpha(t.outline, 80)
+            M3Draw.strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), r.toFloat(), rimTop, rimBot, 0.9f)
         }
 
         val fitted = M3Draw.fitText(font, label, w - 10)
@@ -883,8 +917,8 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         onSelect: (Int) -> Unit
     ) {
         val r = h / 2
-        M3Draw.fillRoundedRect(g, x, y, w, h, r, t.surfaceLow)
-        M3Draw.strokeRoundedRect(g, x, y, w, h, r, t.outline)
+        M3Draw.fillRoundedRect(g, x, y, w, h, r, M3Theme.withAlpha(t.surfaceLow, 165))
+        M3Draw.strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), r.toFloat(), t.rimHighlight, M3Theme.withAlpha(t.outline, 110), 0.85f)
         val count = labels.size.coerceAtLeast(1)
         val segW = w / count
 
@@ -894,12 +928,17 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
             val active = i == selectedIndex
             val hovered = mouseX in sx..(sx + sw) && mouseY in y..(y + h)
             if (active) {
-                M3Draw.fillRoundedRect(g, sx + 1, y + 1, sw - 2, h - 2, max(2, r - 1), t.secondaryContainer)
+                M3Draw.fillGradientRoundedRect(
+                    g, sx + 1, y + 1, sw - 2, h - 2, max(2, r - 1),
+                    M3Theme.blend(t.secondaryContainer, 0xFFFFFFFF.toInt(), if (t.isDark) 0.08f else 0.20f),
+                    t.secondaryContainer
+                )
+                M3Draw.strokeRoundedRect(g, sx + 1, y + 1, sw - 2, h - 2, max(2, r - 1), M3Theme.withAlpha(t.rimHighlight, 175), 0.75f)
             } else if (hovered) {
-                M3Draw.fillRoundedRect(g, sx + 1, y + 1, sw - 2, h - 2, max(2, r - 1), M3Theme.withAlpha(t.primary, 18))
+                M3Draw.fillRoundedRect(g, sx + 1, y + 1, sw - 2, h - 2, max(2, r - 1), M3Theme.withAlpha(t.primary, 24))
             }
             if (i > 0) {
-                g.fill(sx, y + 2, sx + 1, y + h - 2, t.outlineVariant)
+                g.fill(sx, y + 3, sx + 1, y + h - 3, M3Theme.withAlpha(t.outline, 80))
             }
             val raw = if (active) "✓ ${labels[i]}" else labels[i]
             val fitted = M3Draw.fitText(font, raw, sw - 6)
@@ -922,8 +961,9 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
     ) {
         val h = 26
         val hovered = mouseX in x..(x + w) && mouseY in y..(y + h)
-        val bg = if (hovered) t.surfaceContainer else t.surfaceLow
+        val bg = if (hovered) M3Theme.withAlpha(t.surfaceContainer, 195) else M3Theme.withAlpha(t.surfaceLow, 150)
         M3Draw.fillRoundedRect(g, x, y, w, h, 10, bg)
+        M3Draw.strokeRoundedRect(g, x, y, w, h, 10, M3Theme.withAlpha(t.rimHighlight, if (hovered) 170 else 115), 0.75f)
 
         val swW = 32
         val swH = 16
@@ -932,10 +972,8 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
 
         val swX = x + w - swW - 8
         val swY = y + 5
-        M3Draw.fillRoundedRect(g, swX, swY, swW, swH, 8, if (checked) t.primary else t.surfaceHigh)
-        if (!checked) {
-            M3Draw.strokeRoundedRect(g, swX, swY, swW, swH, 8, t.outline)
-        }
+        M3Draw.fillRoundedRect(g, swX, swY, swW, swH, 8, if (checked) t.primary else M3Theme.withAlpha(t.surfaceHigh, 190))
+        M3Draw.strokeRoundedRect(g, swX, swY, swW, swH, 8, if (checked) M3Theme.withAlpha(0xFFFFFFFF.toInt(), 110) else M3Theme.withAlpha(t.outline, 130), 0.8f)
         val thumbR = if (checked) 5 else 4
         val thumbCx = if (checked) swX + swW - 8 else swX + 8
         M3Draw.fillCircle(g, thumbCx, swY + 8, thumbR, if (checked) t.onPrimary else t.outline)
@@ -954,6 +992,7 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val fittedLabel = M3Draw.fitText(font, label, w - vw - 20)
         g.drawString(font, fittedLabel, x, y, t.onSurface, false)
         M3Draw.fillRoundedRect(g, x + w - vw - 10, y - 2, vw + 10, 13, 6, t.primaryContainer)
+        M3Draw.strokeRoundedRect(g, x + w - vw - 10, y - 2, vw + 10, 13, 6, M3Theme.withAlpha(t.rimHighlight, 130), 0.7f)
         g.drawString(font, valueText, x + w - vw - 5, y + 1, t.onPrimaryContainer, false)
 
         val trackY = y + 14
@@ -961,12 +1000,13 @@ class M3PavingScreen : Screen(Component.translatable("terrapaver.gui.title")) {
         val cur = getter().coerceIn(minVal, maxVal)
         val frac = (cur - minVal).toFloat() / max(1, maxVal - minVal).toFloat()
 
-        M3Draw.fillRoundedRect(g, x, trackY, w, trackH, 3, t.surfaceHigh)
+        M3Draw.fillRoundedRect(g, x, trackY, w, trackH, 3, M3Theme.withAlpha(t.surfaceHigh, 175))
         val activeW = (w * frac).roundToInt().coerceAtLeast(trackH)
-        M3Draw.fillRoundedRect(g, x, trackY, activeW, trackH, 3, t.primary)
+        M3Draw.fillGradientRoundedRect(g, x, trackY, activeW, trackH, 3, M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.22f), t.primary)
 
         val thumbX = (x + w * frac).roundToInt().coerceIn(x + 3, x + w - 3)
         M3Draw.fillRoundedRect(g, thumbX - 3, trackY - 4, 6, 14, 3, t.primary)
+        M3Draw.strokeRoundedRect(g, thumbX - 3, trackY - 4, 6, 14, 3, M3Theme.withAlpha(0xFFFFFFFF.toInt(), 180), 0.75f)
 
         registerSlider(x, trackY - 6, w, 18, minVal, maxVal, getter, setter)
         return y + 29

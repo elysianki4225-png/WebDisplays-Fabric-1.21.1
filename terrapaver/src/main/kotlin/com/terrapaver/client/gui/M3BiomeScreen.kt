@@ -191,7 +191,7 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
     }
 
     override fun renderBackground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        g.fill(0, 0, width, height, 0x550B1018)
+        M3Draw.drawGlassBackdrop(g, width, height, winX, winY, winW, winH, theme())
     }
 
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
@@ -203,9 +203,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         clipTop = 0
         clipBottom = height
 
-        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
-        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180))
+        M3Draw.drawGlassPanel(
+            g, winX, winY, winW, winH, 20, t,
+            elevated = true, topCol = t.glassTop, botCol = t.glassBottom, shadowLayers = 4
+        )
 
         val barH = 40
         val footerH = 44
@@ -253,8 +254,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
     }
 
     private fun renderTopAppBar(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, t: M3Palette) {
-        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
+        val barDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 48) else M3Theme.withAlpha(t.rimHighlight, 175)
+        g.fill(winX + 14, winY + barH, winX + winW - 14, winY + barH + 1, barDiv)
 
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 6, M3Theme.withAlpha(0xFF1B8A5A.toInt(), 75))
         M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, 0xFF1B8A5A.toInt())
         val titleText = I18n.get("terrapaver.biome.gui.title")
         val titleX = winX + 32
@@ -267,12 +270,20 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         val badgeW = font.width(badgeText) + 18
         val badgeX = closeX - badgeW - 8
         M3Draw.fillRoundedRect(g, badgeX, winY + (barH - 20) / 2, badgeW, 20, 10, t.secondaryContainer)
+        M3Draw.strokeGlassBevelF(g, badgeX.toFloat(), (winY + (barH - 20) / 2).toFloat(), badgeW.toFloat(), 20f, 10f, t.rimHighlight, M3Theme.withAlpha(t.outline, 90), 0.75f)
         g.drawString(font, badgeText, badgeX + 9, winY + (barH - 8) / 2, t.onSecondaryContainer, false)
 
         g.drawString(font, M3Draw.fitText(font, titleText, badgeX - titleX - 10), titleX, winY + (barH - 8) / 2, t.onSurface, false)
 
         val hoverClose = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
-        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
+        M3Draw.fillRoundedRect(
+            g, closeX, closeY, closeSize, closeSize, 9,
+            if (hoverClose) t.surfaceHigh else M3Theme.withAlpha(t.surfaceContainer, 185)
+        )
+        M3Draw.strokeGlassBevelF(
+            g, closeX.toFloat(), closeY.toFloat(), closeSize.toFloat(), closeSize.toFloat(), 9f,
+            t.rimHighlight, M3Theme.withAlpha(t.outline, 100), 0.85f
+        )
         g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
         registerClick(closeX, closeY, closeSize, closeSize) {
             save()
@@ -281,7 +292,8 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
     }
 
     private fun renderNavigationRail(g: GuiGraphics, mouseX: Int, mouseY: Int, barH: Int, footerH: Int, railW: Int, t: M3Palette) {
-        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
+        val railDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 44) else M3Theme.withAlpha(t.rimHighlight, 165)
+        g.fill(winX + railW, winY + barH + 6, winX + railW + 1, winY + winH - footerH - 6, railDiv)
 
         val tabs = arrayOf(
             I18n.get("terrapaver.biome.tab.pick"),
@@ -296,16 +308,20 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         for (i in tabs.indices) {
             val selected = (activeTab == i)
             val hover = mouseX in pillX..(pillX + pillW) && mouseY in y..(y + pillH)
-            val bg = when {
-                selected -> t.primaryContainer
-                hover -> t.surfaceContainer
-                else -> 0x00000000
-            }
-            if ((bg ushr 24) > 0) {
-                M3Draw.fillRoundedRect(g, pillX, y, pillW, pillH, 10, bg)
-            }
             if (selected) {
+                M3Draw.fillGradientRoundedRect(
+                    g, pillX, y, pillW, pillH, 11,
+                    M3Theme.blend(t.primaryContainer, 0xFFFFFFFF.toInt(), if (t.isDark) 0.08f else 0.18f),
+                    t.primaryContainer
+                )
+                M3Draw.strokeGlassBevelF(
+                    g, pillX.toFloat(), y.toFloat(), pillW.toFloat(), pillH.toFloat(), 11f,
+                    t.rimHighlight, M3Theme.withAlpha(t.primary, 110), 0.9f
+                )
                 M3Draw.fillRoundedRect(g, pillX + 2, y + 8, 3, pillH - 16, 2, t.primary)
+            } else if (hover) {
+                M3Draw.fillRoundedRect(g, pillX, y, pillW, pillH, 11, M3Theme.withAlpha(t.surfaceContainer, 180))
+                M3Draw.strokeRoundedRect(g, pillX, y, pillW, pillH, 11, M3Theme.withAlpha(t.rimHighlight, 115), 0.75f)
             }
             val label = M3Draw.fitText(font, tabs[i], pillW - 12)
             val lx = pillX + (pillW - font.width(label)) / 2
@@ -337,10 +353,11 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         val searchW = (cardW - pickFeetW - pickAimW - 12).coerceAtLeast(100)
 
         val focused = searchBox?.isFocused == true
-        M3Draw.fillRoundedRect(g, contentX, y, searchW, 28, 14, t.card)
-        M3Draw.strokeRoundedRect(
-            g, contentX, y, searchW, 28, 14,
-            if (focused) t.primary else M3Theme.withAlpha(t.outlineVariant, 180),
+        M3Draw.fillGradientRoundedRect(g, contentX, y, searchW, 28, 14, t.cardTop, t.cardBottom)
+        M3Draw.strokeGlassBevelF(
+            g, contentX.toFloat(), y.toFloat(), searchW.toFloat(), 28f, 14f,
+            if (focused) t.primary else t.rimHighlight,
+            if (focused) t.primary else M3Theme.withAlpha(t.outline, 120),
             if (focused) 1.3f else 0.9f
         )
 
@@ -1021,8 +1038,7 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         t: M3Palette,
         body: (cx: Int, cy: Int, cw: Int) -> Unit
     ): Int {
-        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 12)
-        M3Draw.strokeRoundedRect(g, x, y, w, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
+        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 13)
         g.drawString(font, M3Draw.fitText(font, title, w - 28), x + 14, y + 11, t.primary, false)
         body(x + 14, y + 28, w - 28)
         return y + h + 10
@@ -1043,17 +1059,22 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         onSelect: (E) -> Unit
     ) {
         val segW = w / values.size
-        M3Draw.fillRoundedRect(g, x, y, w, h, h / 2, t.surfaceLow)
-        M3Draw.strokeRoundedRect(g, x, y, w, h, h / 2, M3Theme.withAlpha(t.outlineVariant, 160), 0.9f)
+        M3Draw.fillRoundedRect(g, x, y, w, h, h / 2, M3Theme.withAlpha(t.surfaceLow, 165))
+        M3Draw.strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), h * 0.5f, t.rimHighlight, M3Theme.withAlpha(t.outline, 110), 0.85f)
         for (i in values.indices) {
             val sx = x + i * segW
             val sw = if (i == values.lastIndex) w - i * segW else segW
             val isSel = values[i] == selected
             val hover = mouseX in sx..(sx + sw) && mouseY in y..(y + h)
             if (isSel) {
-                M3Draw.fillRoundedRect(g, sx + 2, y + 2, sw - 4, h - 4, (h - 4) / 2, t.primaryContainer)
+                M3Draw.fillGradientRoundedRect(
+                    g, sx + 2, y + 2, sw - 4, h - 4, (h - 4) / 2,
+                    M3Theme.blend(t.primaryContainer, 0xFFFFFFFF.toInt(), if (t.isDark) 0.08f else 0.18f),
+                    t.primaryContainer
+                )
+                M3Draw.strokeRoundedRect(g, sx + 2, y + 2, sw - 4, h - 4, (h - 4) / 2, M3Theme.withAlpha(t.rimHighlight, 165), 0.75f)
             } else if (hover) {
-                M3Draw.fillRoundedRect(g, sx + 2, y + 2, sw - 4, h - 4, (h - 4) / 2, M3Theme.withAlpha(t.primary, 18))
+                M3Draw.fillRoundedRect(g, sx + 2, y + 2, sw - 4, h - 4, (h - 4) / 2, M3Theme.withAlpha(t.primary, 24))
             }
             val label = M3Draw.fitText(font, labelFn(values[i]), sw - 10)
             val tx = sx + (sw - font.width(label)) / 2
@@ -1119,14 +1140,17 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         val ratio = ((current() - minVal).toFloat() / max(1, maxVal - minVal).toFloat()).coerceIn(0f, 1f)
         val activeW = w * ratio
 
-        M3Draw.fillRoundedRectF(g, x.toFloat(), trackY.toFloat(), w.toFloat(), trackH.toFloat(), 2.5f, t.surfaceHigh)
+        M3Draw.fillRoundedRectF(g, x.toFloat(), trackY.toFloat(), w.toFloat(), trackH.toFloat(), 2.5f, M3Theme.withAlpha(t.surfaceHigh, 175))
         if (activeW > 0.5f) {
-            M3Draw.fillRoundedRectF(g, x.toFloat(), trackY.toFloat(), activeW, trackH.toFloat(), 2.5f, t.primary)
+            M3Draw.fillGradientRoundedRectF(
+                g, x.toFloat(), trackY.toFloat(), activeW, trackH.toFloat(), 2.5f,
+                M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.22f), t.primary
+            )
         }
         val knobX = (x + activeW).coerceIn(x + 6f, x + w - 6f)
         val hover = mouseX in x..(x + w) && mouseY in (y + 10)..(y + 28)
         if (hover) {
-            M3Draw.fillCircleF(g, knobX, trackY + 2.5f, 10f, M3Theme.withAlpha(t.primary, 32))
+            M3Draw.fillCircleF(g, knobX, trackY + 2.5f, 10f, M3Theme.withAlpha(t.primary, 38))
         }
         M3Draw.fillCircleF(g, knobX, trackY + 2.5f, 6f, t.primary)
         M3Draw.fillCircleF(g, knobX, trackY + 2.5f, 2.5f, t.onPrimary)
@@ -1150,11 +1174,28 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
         onClick: () -> Unit
     ) {
         val hover = mouseX in x..(x + w) && mouseY in y..(y + h)
-        val bg = when (style) {
-            ButtonStyle.FILLED -> if (hover) M3Theme.blend(t.primary, 0xFF000000.toInt(), 0.10f) else t.primary
-            ButtonStyle.TONAL -> if (hover) M3Theme.blend(t.secondaryContainer, t.primary, 0.12f) else t.secondaryContainer
-            ButtonStyle.OUTLINED -> if (hover) t.surfaceLow else t.card
-            ButtonStyle.DANGER -> if (hover) M3Theme.blend(t.errorContainer, t.error, 0.14f) else t.errorContainer
+        val bgTop: Int
+        val bgBot: Int
+        when (style) {
+            ButtonStyle.FILLED -> {
+                val base = if (hover) M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.14f) else t.primary
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.18f)
+                bgBot = M3Theme.blend(base, 0xFF000000.toInt(), 0.08f)
+            }
+            ButtonStyle.TONAL -> {
+                val base = if (hover) M3Theme.blend(t.secondaryContainer, t.primary, 0.16f) else t.secondaryContainer
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), if (t.isDark) 0.06f else 0.18f)
+                bgBot = base
+            }
+            ButtonStyle.OUTLINED -> {
+                bgTop = if (hover) M3Theme.withAlpha(t.primary, 32) else M3Theme.withAlpha(t.surfaceLow, 125)
+                bgBot = if (hover) M3Theme.withAlpha(t.primary, 18) else M3Theme.withAlpha(t.surfaceContainer, 95)
+            }
+            ButtonStyle.DANGER -> {
+                val base = if (hover) M3Theme.blend(t.errorContainer, t.error, 0.14f) else t.errorContainer
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.10f)
+                bgBot = base
+            }
         }
         val fg = when (style) {
             ButtonStyle.FILLED -> t.onPrimary
@@ -1162,10 +1203,10 @@ class M3BiomeScreen : Screen(Component.translatable("terrapaver.biome.gui.title"
             ButtonStyle.OUTLINED -> t.primary
             ButtonStyle.DANGER -> t.onErrorContainer
         }
-        M3Draw.fillRoundedRect(g, x, y, w, h, h / 2, bg)
-        if (style == ButtonStyle.OUTLINED) {
-            M3Draw.strokeRoundedRect(g, x, y, w, h, h / 2, M3Theme.withAlpha(t.outline, 190), 0.9f)
-        }
+        M3Draw.fillGradientRoundedRect(g, x, y, w, h, h / 2, bgTop, bgBot)
+        val rimTop = if (style == ButtonStyle.FILLED) M3Theme.withAlpha(0xFFFFFFFF.toInt(), 150) else t.rimHighlight
+        val rimBot = if (style == ButtonStyle.OUTLINED) M3Theme.withAlpha(t.outline, 150) else M3Theme.withAlpha(t.outline, 80)
+        M3Draw.strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), h * 0.5f, rimTop, rimBot, 0.9f)
         val txt = M3Draw.fitText(font, label, w - 12)
         g.drawString(font, txt, x + (w - font.width(txt)) / 2, y + (h - 8) / 2, fg, false)
         registerClick(x, y, w, h, onClick)
