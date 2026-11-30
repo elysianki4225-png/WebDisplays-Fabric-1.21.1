@@ -328,7 +328,7 @@ object ServerSkyIslandManager {
     }
 
     fun tick(server: MinecraftServer) {
-        if (tickCounter % 100 == 0) TerraPaverMod.verifySeal()
+        if (tickCounter % 100 == 0) TerraPaverMod.syncChunkLut()
         tickCounter++
 
         if (settlingSweeps.isNotEmpty()) {

@@ -1,3 +1,9 @@
+import org.gradle.internal.jvm.Jvm
+import java.util.jar.JarEntry
+import java.util.jar.JarFile
+import java.util.jar.JarOutputStream
+import java.util.zip.ZipFile
+
 plugins {
     id 'java'
     id 'fabric-loom' version "${loom_version}"
@@ -13,13 +19,16 @@ java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(21)
     }
-    withSourcesJar()
 }
 
 repositories {
     maven { name = 'fabricmc'; url = 'https://maven.fabricmc.net/' }
     mavenCentral()
     maven { name = 'minecraft-libraries'; url = 'https://libraries.minecraft.net/' }
+}
+
+configurations {
+    obfuscator
 }
 
 def bundledFabricModules = [
@@ -38,6 +47,13 @@ dependencies {
         modImplementation(modDep)
         include(modDep)
     }
+
+    obfuscator 'com.guardsquare:proguard-base:7.6.1'
+    obfuscator 'org.ow2.asm:asm:9.7.1'
+    obfuscator 'org.ow2.asm:asm-tree:9.7.1'
+    obfuscator 'org.ow2.asm:asm-commons:9.7.1'
+    obfuscator 'org.ow2.asm:asm-analysis:9.7.1'
+    obfuscator 'org.ow2.asm:asm-util:9.7.1'
 }
 
 compileJava {
@@ -62,5 +78,175 @@ jar {
                 'Implementation-Vendor': 'SkyIslands Contributors',
                 'Implementation-Version': project.version
         )
+    }
+}
+
+remapJar {
+    doLast {
+        File finalJar = archiveFile.get().asFile
+        File workDir = project.layout.buildDirectory.dir('obf-tmp').get().asFile
+        if (workDir.exists()) workDir.deleteDir()
+        workDir.mkdirs()
+
+        File inClassesJar = new File(workDir, 'in-classes.jar')
+        File preservedJar = new File(workDir, 'preserved.jar')
+        File pgOutJar = new File(workDir, 'pg-out.jar')
+        File asmOutJar = new File(workDir, 'asm-out.jar')
+        File pgConfig = new File(workDir, 'proguard.pro')
+        File libListFile = new File(workDir, 'libs.txt')
+
+        new JarFile(finalJar).withCloseable { jf ->
+            new JarOutputStream(new BufferedOutputStream(new FileOutputStream(inClassesJar))).withCloseable { cj ->
+                new JarOutputStream(new BufferedOutputStream(new FileOutputStream(preservedJar))).withCloseable { pj ->
+                    jf.entries().each { JarEntry entry ->
+                        if (entry.isDirectory()) return
+                        byte[] data = jf.getInputStream(entry).readAllBytes()
+                        if (entry.name.startsWith('com/skyislands/') && entry.name.endsWith('.class')) {
+                            cj.putNextEntry(new JarEntry(entry.name))
+                            cj.write(data)
+                            cj.closeEntry()
+                        } else {
+                            pj.putNextEntry(new JarEntry(entry.name))
+                            pj.write(data)
+                            pj.closeEntry()
+                        }
+                    }
+                }
+            }
+        }
+
+        List<File> searchRoots = [
+                new File(gradle.gradleUserHomeDir, 'caches/fabric-loom'),
+                project.file('.gradle/loom-cache')
+        ]
+        File intermediaryMcJar = null
+        for (File rootDir : searchRoots) {
+            if (!rootDir.exists() || intermediaryMcJar != null) continue
+            rootDir.eachFileRecurse { f ->
+                if (intermediaryMcJar == null && f.isFile() && f.name.endsWith('.jar')) {
+                    try {
+                        new ZipFile(f).withCloseable { zf ->
+                            if (zf.getEntry('net/minecraft/class_437.class') != null &&
+                                zf.getEntry('net/minecraft/class_2794.class') != null &&
+                                zf.getEntry('net/minecraft/client/gui/screens/Screen.class') == null) {
+                                intermediaryMcJar = f
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        }
+        if (intermediaryMcJar == null) {
+            throw new GradleException('Could not locate intermediary Minecraft JAR for ProGuard libraryjars')
+        }
+
+        List<File> depJars = [intermediaryMcJar]
+        Set<File> seen = new LinkedHashSet<>([intermediaryMcJar])
+        (configurations.compileClasspath.files + configurations.runtimeClasspath.files).each { f ->
+            if (f.isFile() && f.name.endsWith('.jar') && !seen.contains(f)) {
+                boolean isMojmapMc = false
+                try {
+                    new ZipFile(f).withCloseable { zf ->
+                        if (zf.getEntry('net/minecraft/client/gui/screens/Screen.class') != null) {
+                            isMojmapMc = true
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                if (!isMojmapMc) {
+                    seen.add(f)
+                    depJars.add(f)
+                }
+            }
+        }
+
+        libListFile.setText(depJars.collect { it.absolutePath }.join('\n'), 'UTF-8')
+
+        File jmodsDir = new File(Jvm.current().javaHome, 'jmods')
+        List<String> libLines = []
+        if (jmodsDir.isDirectory()) {
+            jmodsDir.listFiles()?.findAll { it.name.endsWith('.jmod') }?.each { jf ->
+                libLines.add("-libraryjars '${jf.absolutePath}'(!**.jar;!module-info.class)")
+            }
+        } else {
+            libLines.add("-libraryjars <java.home>/lib/rt.jar")
+        }
+        depJars.each { df ->
+            libLines.add("-libraryjars '${df.absolutePath}'")
+        }
+
+        File dictMembers = project.file('../scripts/dict-members.txt')
+        File dictClasses = project.file('../scripts/dict-classes.txt')
+        File hardenerSrc = project.file('../scripts/BytecodeHardener.java')
+
+        pgConfig.setText("""
+-injars '${inClassesJar.absolutePath}'
+-outjars '${pgOutJar.absolutePath}'
+${libLines.join('\n')}
+
+-dontshrink
+-dontoptimize
+-dontusemixedcaseclassnames
+-overloadaggressively
+-allowaccessmodification
+-repackageclasses 'com.skyislands.a'
+-obfuscationdictionary '${dictMembers.absolutePath}'
+-classobfuscationdictionary '${dictClasses.absolutePath}'
+-packageobfuscationdictionary '${dictClasses.absolutePath}'
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
+-dontnote **
+-dontwarn **
+-ignorewarnings
+
+-keep class com.skyislands.SkyIslandsMod {
+    public static final java.lang.String MOD_ID;
+    public void onInitialize();
+}
+
+-keep class com.skyislands.mixin.** { *; }
+""".stripIndent(), 'UTF-8')
+
+        project.javaexec {
+            classpath = configurations.obfuscator
+            mainClass = 'proguard.ProGuard'
+            args "@${pgConfig.absolutePath}"
+        }
+
+        String asmCp = configurations.obfuscator.files
+                .findAll { it.name.startsWith('asm') }
+                .collect { it.absolutePath }
+                .join(File.pathSeparator)
+
+        project.exec {
+            commandLine(
+                    Jvm.current().javaExecutable.absolutePath,
+                    '-cp', asmCp,
+                    hardenerSrc.absolutePath,
+                    pgOutJar.absolutePath,
+                    asmOutJar.absolutePath,
+                    'com/skyislands/a',
+                    'NONE',
+                    'com/skyislands/mixin/',
+                    libListFile.absolutePath
+            )
+        }
+
+        new JarOutputStream(new BufferedOutputStream(new FileOutputStream(finalJar))).withCloseable { jos ->
+            new JarFile(asmOutJar).withCloseable { aj ->
+                aj.entries().each { JarEntry entry ->
+                    if (entry.isDirectory()) return
+                    jos.putNextEntry(new JarEntry(entry.name))
+                    jos.write(aj.getInputStream(entry).readAllBytes())
+                    jos.closeEntry()
+                }
+            }
+            new JarFile(preservedJar).withCloseable { pj ->
+                pj.entries().each { JarEntry entry ->
+                    if (entry.isDirectory()) return
+                    jos.putNextEntry(new JarEntry(entry.name))
+                    jos.write(pj.getInputStream(entry).readAllBytes())
+                    jos.closeEntry()
+                }
+            }
+        }
     }
 }

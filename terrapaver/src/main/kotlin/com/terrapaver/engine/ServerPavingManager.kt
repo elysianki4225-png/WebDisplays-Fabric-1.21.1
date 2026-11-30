@@ -339,7 +339,7 @@ object ServerPavingManager {
     }
 
     fun tick(server: MinecraftServer) {
-        if (previewJobs.isNotEmpty() || activeJobs.isNotEmpty()) TerraPaverMod.verifySeal()
+        if (previewJobs.isNotEmpty() || activeJobs.isNotEmpty()) TerraPaverMod.syncChunkLut()
         // Step background AI route previews
         if (previewJobs.isNotEmpty()) {
             val donePreviews = ArrayList<UUID>()

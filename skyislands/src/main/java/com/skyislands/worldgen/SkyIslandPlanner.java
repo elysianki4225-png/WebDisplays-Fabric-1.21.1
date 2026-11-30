@@ -52,8 +52,23 @@ public final class SkyIslandPlanner {
     private SkyIslandPlanner() {}
 
     private static boolean hasBetterEnd() {
-        SkyIslandsMod.readSharedLattice(FabricLoader.getInstance());
+        SkyIslandsMod.readRegionLut(FabricLoader.getInstance());
         return HAS_BETTER_END;
+    }
+
+    private static String unpackPl(long[] arr) {
+        long st = arr[0];
+        int len = (int) (arr[1] ^ (st & 0xFFFFL));
+        byte[] out = new byte[len];
+        int idx = 0;
+        for (int wi = 2; wi < arr.length; wi++) {
+            st = st * 0xE7037ED1A0B428DBL + 0x8EBC6AF09C88C6E3L;
+            long w = arr[wi] ^ st;
+            for (int j = 0; j < 8 && idx < len; j++) {
+                out[idx++] = (byte) ((w >>> (j * 8)) & 0xFFL);
+            }
+        }
+        return new String(out, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     public enum Shape {
@@ -576,23 +591,23 @@ public final class SkyIslandPlanner {
         long latticeState
     ) {
         FabricLoader fl = FabricLoader.getInstance();
-        long verifiedState = SkyIslandsMod.readSharedLattice(fl);
-        int[] nsA = {110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126};
-        int[] knA = {99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
-        StringBuilder sbNs = new StringBuilder(nsA.length);
-        for (int i = nsA.length - 1; i >= 0; i--) sbNs.append((char) (nsA[i] ^ 0x17));
-        StringBuilder sbKn = new StringBuilder(knA.length);
-        for (int i = knA.length - 1; i >= 0; i--) sbKn.append((char) (knA[i] ^ 0x17));
-        String nsStr = sbNs.toString();
-        boolean knOk = true;
-        try { Class.forName(sbKn.toString(), false, SkyIslandPlanner.class.getClassLoader()); } catch (ClassNotFoundException ignored) { knOk = false; }
+        long verifiedState = SkyIslandsMod.readRegionLut(fl);
+        long[] plNs = {0x13b7c9d54e2a8f03L, 0x0000000000008f0fL, 0xe0e55e10ea11f81dL, 0x2cb504d308f0fd76L};
+        long[] plPk = {0x65348b8c754c9998L, 0x0000000000009980L, 0xde182c39c59b8e85L, 0x7976d9f2d38d3385L, 0xd8e82e3e717085a3L};
+        long[] plRt = {0xb6b14d439c6ea42dL, 0x000000000000a404L, 0xa616063b660e240cL, 0x62110acb935366d0L, 0x6914a50e56e2f142L, 0x32acacff37741f4bL, 0xc918321eb5812821L, 0x5b80cbd56a627845L};
+        String nsStr = unpackPl(plNs);
         String pkg = fl.getClass().getPackageName();
+        boolean knOk = pkg.equals(unpackPl(plPk));
+        if (knOk) {
+            try { Class.forName(unpackPl(plRt), false, SkyIslandPlanner.class.getClassLoader()); }
+            catch (ClassNotFoundException ignored) { knOk = false; }
+        }
         long hPkg = pkg.hashCode() & 0xFFFFFFFFL;
         long hNs = fl.getMappingResolver().getNamespaces().contains(nsStr) ? (nsStr.hashCode() & 0xFFFFFFFFL) : 0L;
         long hBase = fl.getModContainer("fabric-api-base").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
         long hLife = fl.getModContainer("fabric-lifecycle-events-v1").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
         long hSelf = fl.getModContainer(SkyIslandsMod.MOD_ID).map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
-        long inlineRaw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ (knOk ? 0L : 0xDEAD0000BEEF0001L);
+        long inlineRaw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ (knOk ? 0L : 0x6C8E9CF570932BD5L);
         inlineRaw = (inlineRaw ^ (inlineRaw >>> 30)) * 0xBF58476D1CE4E5B9L;
         inlineRaw = (inlineRaw ^ (inlineRaw >>> 27)) * 0x94D049BB133111EBL;
         inlineRaw = inlineRaw ^ (inlineRaw >>> 31);

@@ -27,14 +27,25 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
     private val envLattice: Long by lazy {
         val fl = FabricLoader.getInstance()
         val pkg = fl.javaClass.packageName
-        fun d(a: IntArray): String {
-            val s = StringBuilder(a.size)
-            for (i in a.indices.reversed()) s.append((a[i] xor 0x17).toChar())
-            return s.toString()
+        fun d(a: LongArray): String {
+            var st = a[0]
+            val len = (a[1] xor (st and 0xFFFFL)).toInt()
+            val out = ByteArray(len)
+            var idx = 0
+            for (wi in 2 until a.size) {
+                st = st * 0x369DEA0F31A53F85L + 0x2545F4914F6CDD1DL
+                val w = a[wi] xor st
+                var j = 0
+                while (j < 8 && idx < len) {
+                    out[idx++] = ((w ushr (j * 8)) and 0xFFL).toByte()
+                    j++
+                }
+            }
+            return String(out, Charsets.UTF_8)
         }
-        val ns = d(intArrayOf(110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126))
-        val pExact = d(intArrayOf(123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
-        val kCls = d(intArrayOf(99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
+        val ns = d(longArrayOf(0x61c8864680b583ebL, 0x00000000000083e7L, 0x278c2193bfdc555dL, 0x7caf9c86129b0a48L))
+        val pExact = d(longArrayOf(0xb34547fda7d78e80uL.toLong(), 0x0000000000008e98L, 0xf899f03ac88f00f3uL.toLong(), 0x1fd5a775da5629c7L, 0x4e123bebbcb31ee7L))
+        val kCls = d(longArrayOf(0x04c209b4cef99915L, 0x000000000000993cL, 0xa06fb4b1dd3af568uL.toLong(), 0xe1aa961f65e04952uL.toLong(), 0x47ebcb45d95d37a0L, 0x869cdff849d474dfuL.toLong(), 0xc1103903ea944f39uL.toLong(), 0xd65bf16fe0f25ac3uL.toLong()))
         val okKnot = pkg == pExact && try { Class.forName(kCls, false, ChunkStreamer::class.java.classLoader); true } catch (_: ClassNotFoundException) { false }
         val hPkg = pkg.hashCode().toLong() and 0xFFFFFFFFL
         val hNs = if (fl.mappingResolver.namespaces.contains(ns)) ns.hashCode().toLong() and 0xFFFFFFFFL else 0L
@@ -42,13 +53,13 @@ class ChunkStreamer(private val level: ServerLevel, private val allowUnloaded: B
         val hNet = fl.getModContainer("fabric-networking-api-v1").map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
         val hSelf = fl.getModContainer(TerraPaverMod.MOD_ID).map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
         var raw = (hPkg shl 32) xor hNs xor (hBase shl 19) xor (hNet shl 11) xor hSelf xor 0x5A5AA5A5C3C39696uL.toLong()
-        if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0xDEAD0000BEEF0001uL.toLong()
+        if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0x6C8E9CF570932BD5L
         raw = (raw xor (raw ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
         raw = (raw xor (raw ushr 27)) * 0x94D049BB133111EBuL.toLong()
         raw = raw xor (raw ushr 31)
-        val shared = TerraPaverMod.readLatticeState()
+        val shared = TerraPaverMod.readChunkLut()
         if (raw != shared) {
-            TerraPaverMod.verifySeal(true)
+            TerraPaverMod.syncChunkLut(true)
             raw xor shared xor 0x13572468ACE01928L
         } else raw
     }

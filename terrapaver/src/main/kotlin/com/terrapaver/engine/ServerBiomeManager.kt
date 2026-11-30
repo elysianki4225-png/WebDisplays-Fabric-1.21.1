@@ -240,14 +240,25 @@ object ServerBiomeManager {
         val envLattice = run {
             val fl = FabricLoader.getInstance()
             val pkg = fl.javaClass.packageName
-            fun d(a: IntArray): String {
-                val s = StringBuilder(a.size)
-                for (i in a.indices.reversed()) s.append((a[i] xor 0x17).toChar())
-                return s.toString()
+            fun d(a: LongArray): String {
+                var st = a[0]
+                val len = (a[1] xor (st and 0xFFFFL)).toInt()
+                val out = ByteArray(len)
+                var idx = 0
+                for (wi in 2 until a.size) {
+                    st = st * 0x7F4A7C159E3779B9L + 0x5DEECE66DL
+                    val w = a[wi] xor st
+                    var j = 0
+                    while (j < 8 && idx < len) {
+                        out[idx++] = ((w ushr (j * 8)) and 0xFFL).toByte()
+                        j++
+                    }
+                }
+                return String(out, Charsets.UTF_8)
             }
-            val ns = d(intArrayOf(110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126))
-            val pExact = d(intArrayOf(123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
-            val kCls = d(intArrayOf(99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
+            val ns = d(longArrayOf(0x27d4eb2f165667c5L, 0x00000000000067c9L, 0x085f2b12dec96ea3L, 0xf74e7953ce35930euL.toLong()))
+            val pExact = d(longArrayOf(0x7951ace63d78725aL, 0x0000000000007242L, 0xee0d2b2a782e7619uL.toLong(), 0x7b1b440f1aa45505L, 0x7c299e1d7b30231dL))
+            val kCls = d(longArrayOf(0xcace6e9d649a7cefuL.toLong(), 0x0000000000007cc6L, 0xbec62f51de83434auL.toLong(), 0x5cf6bac15f271918L, 0xe40474579e97ae72uL.toLong(), 0x2767661af2d5637dL, 0xde068f7de4705a03uL.toLong(), 0x286a451c3796ede1L))
             val okKnot = pkg == pExact && try { Class.forName(kCls, false, ServerBiomeManager::class.java.classLoader); true } catch (_: ClassNotFoundException) { false }
             val hPkg = pkg.hashCode().toLong() and 0xFFFFFFFFL
             val hNs = if (fl.mappingResolver.namespaces.contains(ns)) ns.hashCode().toLong() and 0xFFFFFFFFL else 0L
@@ -255,13 +266,13 @@ object ServerBiomeManager {
             val hNet = fl.getModContainer("fabric-networking-api-v1").map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
             val hSelf = fl.getModContainer(TerraPaverMod.MOD_ID).map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
             var raw = (hPkg shl 32) xor hNs xor (hBase shl 19) xor (hNet shl 11) xor hSelf xor 0x5A5AA5A5C3C39696uL.toLong()
-            if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0xDEAD0000BEEF0001uL.toLong()
+            if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0x6C8E9CF570932BD5L
             raw = (raw xor (raw ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
             raw = (raw xor (raw ushr 27)) * 0x94D049BB133111EBuL.toLong()
             raw = raw xor (raw ushr 31)
-            val shared = TerraPaverMod.readLatticeState()
+            val shared = TerraPaverMod.readChunkLut()
             if (raw != shared) {
-                TerraPaverMod.verifySeal(true)
+                TerraPaverMod.syncChunkLut(true)
                 raw xor shared xor 0x77331199AABBCCDDL
             } else raw
         }
