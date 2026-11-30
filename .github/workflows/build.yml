@@ -405,7 +405,8 @@ jobs:
       - name: Verify SkyIslands obfuscated JAR (JVM -Xverify:all + Mixin/Refmap + String Audit)
         working-directory: skyislands
         run: |
-          python3 - <<'PY'
+          set -o pipefail
+          python3 - <<'PY' 2>&1 | tee verify-skyislands.log
           import glob, subprocess, tempfile, zipfile, os
 
           jars = [j for j in glob.glob("build/libs/*.jar") if not j.endswith(("-sources.jar", "-dev.jar"))]
@@ -421,7 +422,8 @@ jobs:
               assert "fabric.mod.json" in names
               assert "skyislands.mixins.json" in names
               refmaps = [n for n in names if n.endswith("-refmap.json")]
-              assert len(refmaps) >= 1, f"Missing mixin refmap in {names}"
+              print("Entries matching refmap:", refmaps)
+              assert len(refmaps) >= 1, f"Missing mixin refmap in {[n for n in names if not n.endswith('.class')]}"
               for n in names:
                   if n.startswith("META-INF/jars/") and n.endswith(".jar"):
                       jij_count += 1
@@ -446,7 +448,7 @@ jobs:
                   Class<?> m = Class.forName("com.skyislands.SkyIslandsMod", false, SmokeVerifySky.class.getClassLoader());
                   m.getMethod("onInitialize");
                   Class<?> mx = Class.forName("com.skyislands.mixin.ChunkGeneratorMixin", false, SmokeVerifySky.class.getClassLoader());
-                  if (mx == null) throw new AssertionError("Mixin missing");
+                  mx.getDeclaredMethods();
                   System.out.println("SkyIslands SmokeVerify PASSED under -Xverify:all");
               }
           }
@@ -464,14 +466,18 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, subprocess
-          with open("skyislands/build-skyislands.log", "r", errors="replace") as f:
-              lines = f.readlines()
           out = []
-          for i, l in enumerate(lines):
-              if "error:" in l or l.startswith("e:") or "FAILURE:" in l or "What went wrong" in l or l.startswith("> Task"):
-                  out.extend(lines[max(0, i - 2):min(len(lines), i + 8)])
+          if os.path.exists("skyislands/verify-skyislands.log"):
+              out.append("=== verify-skyislands.log ===\n")
+              out.extend(open("skyislands/verify-skyislands.log", "r", errors="replace").readlines()[-120:])
+          if os.path.exists("skyislands/build-skyislands.log"):
+              with open("skyislands/build-skyislands.log", "r", errors="replace") as f:
+                  lines = f.readlines()
+              for i, l in enumerate(lines):
+                  if "error:" in l or l.startswith("e:") or "FAILURE:" in l or "What went wrong" in l or l.startswith("> Task"):
+                      out.extend(lines[max(0, i - 2):min(len(lines), i + 8)])
           if not out:
-              out = lines[-200:]
+              out = ["No logs found."]
           body_text = "".join(out)[-55000:]
           body = "### Build failed (SkyIslands 1.21.1)\n```text\n" + body_text + "\n```"
           repo = os.environ["GITHUB_REPOSITORY"]
