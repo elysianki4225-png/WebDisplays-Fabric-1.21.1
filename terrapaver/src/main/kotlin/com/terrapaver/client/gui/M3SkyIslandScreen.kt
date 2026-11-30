@@ -190,8 +190,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
     }
 
     override fun renderBackground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        // Draw clean dim backdrop BEHIND the M3 window; never call super.render after drawing UI!
-        g.fill(0, 0, width, height, 0x5A0A101A)
+        M3Draw.drawGlassBackdrop(g, width, height, winX, winY, winW, winH, theme())
     }
 
     override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, delta: Float) {
@@ -203,9 +202,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         clipBottom = height
         searchBoxInViewport = false
 
-        M3Draw.drawElevationShadow(g, winX, winY, winW, winH, 18, 4)
-        M3Draw.fillRoundedRect(g, winX, winY, winW, winH, 18, t.surface)
-        M3Draw.strokeRoundedRect(g, winX, winY, winW, winH, 18, M3Theme.withAlpha(t.outlineVariant, 180), 0.9f)
+        M3Draw.drawGlassPanel(
+            g, winX, winY, winW, winH, 20, t,
+            elevated = true, topCol = t.glassTop, botCol = t.glassBottom, shadowLayers = 4
+        )
 
         val barH = 40
         val footerH = 44
@@ -214,14 +214,23 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         val sideCardW = if (showSideCard) 172 else 0
 
         // Top App Bar (clean single-line title + compact target biome chip + close)
-        g.fill(winX + 12, winY + barH, winX + winW - 12, winY + barH + 1, M3Theme.withAlpha(t.outlineVariant, 130))
+        val barDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 48) else M3Theme.withAlpha(t.rimHighlight, 175)
+        g.fill(winX + 14, winY + barH, winX + winW - 14, winY + barH + 1, barDiv)
+        M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 6, M3Theme.withAlpha(t.primary, 65))
         M3Draw.fillCircle(g, winX + 20, winY + barH / 2, 4, t.primary)
 
         val closeSize = 24
         val closeX = winX + winW - closeSize - 12
         val closeY = winY + (barH - closeSize) / 2
         val hoverClose = mouseX in closeX..(closeX + closeSize) && mouseY in closeY..(closeY + closeSize)
-        M3Draw.fillRoundedRect(g, closeX, closeY, closeSize, closeSize, 8, if (hoverClose) t.surfaceHigh else t.surfaceContainer)
+        M3Draw.fillRoundedRect(
+            g, closeX, closeY, closeSize, closeSize, 9,
+            if (hoverClose) t.surfaceHigh else M3Theme.withAlpha(t.surfaceContainer, 185)
+        )
+        M3Draw.strokeGlassBevelF(
+            g, closeX.toFloat(), closeY.toFloat(), closeSize.toFloat(), closeSize.toFloat(), 9f,
+            t.rimHighlight, M3Theme.withAlpha(t.outline, 100), 0.85f
+        )
         g.drawString(font, "×", closeX + 9, closeY + 8, t.onSurfaceVariant, false)
         registerClick(closeX, closeY, closeSize, closeSize, clipped = false) {
             save()
@@ -236,6 +245,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         val badgeW = font.width(badgeText) + 18
         val badgeX = closeX - badgeW - 8
         M3Draw.fillRoundedRect(g, badgeX, winY + (barH - 20) / 2, badgeW, 20, 10, t.secondaryContainer)
+        M3Draw.strokeGlassBevelF(g, badgeX.toFloat(), (winY + (barH - 20) / 2).toFloat(), badgeW.toFloat(), 20f, 10f, t.rimHighlight, M3Theme.withAlpha(t.outline, 90), 0.75f)
         g.drawString(font, badgeText, badgeX + 9, winY + (barH - 8) / 2, t.onSecondaryContainer, false)
 
         val titleTxt = I18n.get("terrapaver.island.gui.title")
@@ -243,7 +253,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         g.drawString(font, M3Draw.fitText(font, titleTxt, badgeX - titleX - 10), titleX, winY + (barH - 8) / 2, t.onSurface, false)
 
         // Left Navigation Rail
-        g.fill(winX + railW, winY + barH + 4, winX + railW + 1, winY + winH - footerH - 4, M3Theme.withAlpha(t.outlineVariant, 120))
+        val railDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 44) else M3Theme.withAlpha(t.rimHighlight, 165)
+        g.fill(winX + railW, winY + barH + 6, winX + railW + 1, winY + winH - footerH - 6, railDiv)
         val railX = winX + 6
         val railY = winY + barH + 10
 
@@ -259,13 +270,21 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             val ty = railY + idx * (tabH + 5)
             val active = activeTab == idx
             val hovered = mouseX in railX..(railX + pillW) && mouseY in ty..(ty + tabH)
-            val bg = when {
-                active -> t.primaryContainer
-                hovered -> t.surfaceContainer
-                else -> 0
+            if (active) {
+                M3Draw.fillGradientRoundedRect(
+                    g, railX, ty, pillW, tabH, 11,
+                    M3Theme.blend(t.primaryContainer, 0xFFFFFFFF.toInt(), if (t.isDark) 0.08f else 0.18f),
+                    t.primaryContainer
+                )
+                M3Draw.strokeGlassBevelF(
+                    g, railX.toFloat(), ty.toFloat(), pillW.toFloat(), tabH.toFloat(), 11f,
+                    t.rimHighlight, M3Theme.withAlpha(t.primary, 110), 0.9f
+                )
+                M3Draw.fillRoundedRect(g, railX + 2, ty + 8, 3, tabH - 16, 2, t.primary)
+            } else if (hovered) {
+                M3Draw.fillRoundedRect(g, railX, ty, pillW, tabH, 11, M3Theme.withAlpha(t.surfaceContainer, 180))
+                M3Draw.strokeRoundedRect(g, railX, ty, pillW, tabH, 11, M3Theme.withAlpha(t.rimHighlight, 115), 0.75f)
             }
-            if (bg != 0) M3Draw.fillRoundedRect(g, railX, ty, pillW, tabH, 10, bg)
-            if (active) M3Draw.fillRoundedRect(g, railX + 2, ty + 8, 3, tabH - 16, 2, t.primary)
             val label = M3Draw.fitText(font, I18n.get(key), pillW - 12)
             g.drawString(
                 font,
@@ -330,7 +349,8 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
         // Bottom Footer Action Bar
         val fy = winY + winH - footerH
-        g.fill(winX + 12, fy, winX + winW - 12, fy + 1, M3Theme.withAlpha(t.outlineVariant, 140))
+        val footDiv = if (t.isDark) M3Theme.withAlpha(t.rimHighlight, 48) else M3Theme.withAlpha(t.rimHighlight, 175)
+        g.fill(winX + 14, fy, winX + winW - 14, fy + 1, footDiv)
         val btnY = fy + 9
 
         val resetLbl = I18n.get("terrapaver.action.reset")
@@ -789,8 +809,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
 
     private fun renderOverviewCard(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int) {
         val t = theme()
-        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 12)
-        M3Draw.strokeRoundedRect(g, x, y, w, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
+        M3Draw.drawCard(g, x, y, w, h, t, elevated = true, radius = 13)
 
         val cx = x + 12
         val cw = w - 24
@@ -902,8 +921,7 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         body: (cx: Int, cy: Int, cw: Int) -> Unit
     ): Int {
         val t = theme()
-        M3Draw.drawCard(g, x + 2, y, w - 4, h, t, elevated = true, radius = 12)
-        M3Draw.strokeRoundedRect(g, x + 2, y, w - 4, h, 12, M3Theme.withAlpha(t.outlineVariant, 140), 0.9f)
+        M3Draw.drawCard(g, x + 2, y, w - 4, h, t, elevated = true, radius = 13)
         body(x + 12, y + 9, w - 24)
         return y + h
     }
@@ -1055,12 +1073,15 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
         val trackY = y + 16
         val trackW = w
         val trackH = 6
-        M3Draw.fillRoundedRect(g, trackX, trackY, trackW, trackH, 3, t.surfaceHigh)
+        M3Draw.fillRoundedRect(g, trackX, trackY, trackW, trackH, 3, M3Theme.withAlpha(t.surfaceHigh, 175))
 
         val frac = ((current() - minVal).toFloat() / max(1, maxVal - minVal).toFloat()).coerceIn(0f, 1f)
         val fillW = (trackW * frac).roundToInt()
         if (fillW > 0) {
-            M3Draw.fillRoundedRect(g, trackX, trackY, fillW.coerceAtLeast(4), trackH, 3, t.primary)
+            M3Draw.fillGradientRoundedRect(
+                g, trackX, trackY, fillW.coerceAtLeast(4), trackH, 3,
+                M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.22f), t.primary
+            )
         }
         val thumbX = (trackX + fillW).coerceIn(trackX + 6, trackX + trackW - 6)
         M3Draw.fillCircle(g, thumbX, trackY + 3, 6, t.primary)
@@ -1085,11 +1106,28 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
     ) {
         val t = theme()
         val hovered = mouseX in x..(x + w) && mouseY in y..(y + h)
-        val bg = when (style) {
-            ButtonStyle.FILLED -> if (hovered) M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.12f) else t.primary
-            ButtonStyle.TONAL -> if (hovered) t.surfaceHigh else t.secondaryContainer
-            ButtonStyle.OUTLINED -> if (hovered) t.surfaceContainer else t.surface
-            ButtonStyle.DANGER -> if (hovered) 0xFFD94C4C.toInt() else 0xFFC43B3B.toInt()
+        val bgTop: Int
+        val bgBot: Int
+        when (style) {
+            ButtonStyle.FILLED -> {
+                val base = if (hovered) M3Theme.blend(t.primary, 0xFFFFFFFF.toInt(), 0.14f) else t.primary
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.18f)
+                bgBot = M3Theme.blend(base, 0xFF000000.toInt(), 0.08f)
+            }
+            ButtonStyle.TONAL -> {
+                val base = if (hovered) M3Theme.blend(t.secondaryContainer, t.primary, 0.16f) else t.secondaryContainer
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), if (t.isDark) 0.06f else 0.18f)
+                bgBot = base
+            }
+            ButtonStyle.OUTLINED -> {
+                bgTop = if (hovered) M3Theme.withAlpha(t.primary, 32) else M3Theme.withAlpha(t.surfaceLow, 125)
+                bgBot = if (hovered) M3Theme.withAlpha(t.primary, 18) else M3Theme.withAlpha(t.surfaceContainer, 95)
+            }
+            ButtonStyle.DANGER -> {
+                val base = if (hovered) 0xFFD94C4C.toInt() else 0xFFC43B3B.toInt()
+                bgTop = M3Theme.blend(base, 0xFFFFFFFF.toInt(), 0.15f)
+                bgBot = base
+            }
         }
         val fg = when (style) {
             ButtonStyle.FILLED -> t.onPrimary
@@ -1097,8 +1135,10 @@ class M3SkyIslandScreen : Screen(Component.translatable("terrapaver.island.gui.t
             ButtonStyle.OUTLINED -> t.primary
             ButtonStyle.DANGER -> 0xFFFFFFFF.toInt()
         }
-        M3Draw.fillRoundedRect(g, x, y, w, h, h / 2, bg)
-        if (style == ButtonStyle.OUTLINED) M3Draw.strokeRoundedRect(g, x, y, w, h, h / 2, t.outline)
+        M3Draw.fillGradientRoundedRect(g, x, y, w, h, h / 2, bgTop, bgBot)
+        val rimTop = if (style == ButtonStyle.FILLED || style == ButtonStyle.DANGER) M3Theme.withAlpha(0xFFFFFFFF.toInt(), 150) else t.rimHighlight
+        val rimBot = if (style == ButtonStyle.OUTLINED) M3Theme.withAlpha(t.outline, 150) else M3Theme.withAlpha(t.outline, 80)
+        M3Draw.strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), h * 0.5f, rimTop, rimBot, 0.9f)
         val txt = M3Draw.fitText(font, label, w - 12)
         g.drawString(font, txt, x + (w - font.width(txt)) / 2, y + (h - 8) / 2, fg, false)
         registerClick(x, y, w, h, clipped = false, onClick)

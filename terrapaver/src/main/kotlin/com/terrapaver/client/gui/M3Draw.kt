@@ -90,6 +90,166 @@ object M3Draw {
         }
     }
 
+    fun fillGradientRoundedRect(g: GuiGraphics, x: Int, y: Int, w: Int, h: Int, radius: Int, topColor: Int, bottomColor: Int) {
+        fillGradientRoundedRectF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), radius.toFloat(), topColor, bottomColor)
+    }
+
+    fun fillGradientRoundedRectF(
+        g: GuiGraphics,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        topColor: Int,
+        bottomColor: Int
+    ) {
+        if (w <= 0f || h <= 0f) return
+        val ta = (topColor ushr 24) and 0xFF
+        val ba = (bottomColor ushr 24) and 0xFF
+        if (ta <= 0 && ba <= 0) return
+
+        val tr = (topColor ushr 16) and 0xFF
+        val tg = (topColor ushr 8) and 0xFF
+        val tb = topColor and 0xFF
+
+        val br = (bottomColor ushr 16) and 0xFF
+        val bg = (bottomColor ushr 8) and 0xFF
+        val bb = bottomColor and 0xFF
+
+        val mr = (tr + br) / 2
+        val mg = (tg + bg) / 2
+        val mb = (tb + bb) / 2
+        val ma = (ta + ba) / 2
+
+        val pose = g.pose().last().pose()
+        val buf = g.bufferSource().getBuffer(RenderType.gui())
+
+        val rad = radius.coerceIn(0f, min(w, h) * 0.5f)
+        if (rad <= 0.6f) {
+            buf.addVertex(pose, x, y + h, 0f).setColor(br, bg, bb, ba)
+            buf.addVertex(pose, x + w, y + h, 0f).setColor(br, bg, bb, ba)
+            buf.addVertex(pose, x + w, y, 0f).setColor(tr, tg, tb, ta)
+            buf.addVertex(pose, x, y, 0f).setColor(tr, tg, tb, ta)
+            return
+        }
+
+        val innerRad = (rad - 0.35f).coerceAtLeast(0f)
+        val outerRad = rad + 0.45f
+        val cx = x + w * 0.5f
+        val cy = y + h * 0.5f
+
+        val ix1 = x + rad
+        val iy1 = y + rad
+        val ix2 = x + w - rad
+        val iy2 = y + h - rad
+
+        val count = CORNER_SEGS * 4 + 4
+        val inX = FloatArray(count)
+        val inY = FloatArray(count)
+        val outX = FloatArray(count)
+        val outY = FloatArray(count)
+
+        buildPerimeter(ix1, iy1, ix2, iy2, innerRad, inX, inY)
+        buildPerimeter(ix1, iy1, ix2, iy2, outerRad, outX, outY)
+
+        fun lerpC(py: Float, idxComp: Int): Int {
+            val t = ((py - y) / h).coerceIn(0f, 1f)
+            return when (idxComp) {
+                0 -> (tr + (br - tr) * t).roundToInt().coerceIn(0, 255)
+                1 -> (tg + (bg - tg) * t).roundToInt().coerceIn(0, 255)
+                2 -> (tb + (bb - tb) * t).roundToInt().coerceIn(0, 255)
+                else -> (ta + (ba - ta) * t).roundToInt().coerceIn(0, 255)
+            }
+        }
+
+        var i = 0
+        while (i < count) {
+            val i1 = (i + 1) % count
+            val i2 = (i + 2) % count
+            buf.addVertex(pose, cx, cy, 0f).setColor(mr, mg, mb, ma)
+            buf.addVertex(pose, inX[i2], inY[i2], 0f).setColor(lerpC(inY[i2], 0), lerpC(inY[i2], 1), lerpC(inY[i2], 2), lerpC(inY[i2], 3))
+            buf.addVertex(pose, inX[i1], inY[i1], 0f).setColor(lerpC(inY[i1], 0), lerpC(inY[i1], 1), lerpC(inY[i1], 2), lerpC(inY[i1], 3))
+            buf.addVertex(pose, inX[i], inY[i], 0f).setColor(lerpC(inY[i], 0), lerpC(inY[i], 1), lerpC(inY[i], 2), lerpC(inY[i], 3))
+            i += 2
+        }
+
+        for (k in 0 until count) {
+            val next = (k + 1) % count
+            val r0 = lerpC(inY[k], 0); val g0 = lerpC(inY[k], 1); val b0 = lerpC(inY[k], 2); val a0 = lerpC(inY[k], 3)
+            val r1 = lerpC(inY[next], 0); val g1 = lerpC(inY[next], 1); val b1 = lerpC(inY[next], 2); val a1 = lerpC(inY[next], 3)
+            buf.addVertex(pose, inX[k], inY[k], 0f).setColor(r0, g0, b0, a0)
+            buf.addVertex(pose, inX[next], inY[next], 0f).setColor(r1, g1, b1, a1)
+            buf.addVertex(pose, outX[next], outY[next], 0f).setColor(r1, g1, b1, 0)
+            buf.addVertex(pose, outX[k], outY[k], 0f).setColor(r0, g0, b0, 0)
+        }
+    }
+
+    fun strokeGlassBevelF(
+        g: GuiGraphics,
+        x: Float,
+        y: Float,
+        w: Float,
+        h: Float,
+        radius: Float,
+        topLeftColor: Int,
+        bottomRightColor: Int,
+        thickness: Float = 1.05f
+    ) {
+        if (w <= 1f || h <= 1f) return
+        val pose = g.pose().last().pose()
+        val buf = g.bufferSource().getBuffer(RenderType.gui())
+        val rad = radius.coerceIn(0f, min(w, h) * 0.5f)
+        val halfT = (thickness * 0.5f).coerceAtLeast(0.25f)
+
+        val ix1 = x + rad
+        val iy1 = y + rad
+        val ix2 = x + w - rad
+        val iy2 = y + h - rad
+
+        val count = CORNER_SEGS * 4 + 4
+        val aa = 0.45f
+        val p0x = FloatArray(count); val p0y = FloatArray(count)
+        val p1x = FloatArray(count); val p1y = FloatArray(count)
+        val p2x = FloatArray(count); val p2y = FloatArray(count)
+        val p3x = FloatArray(count); val p3y = FloatArray(count)
+
+        buildOffsetPerimeter(ix1, iy1, ix2, iy2, rad, -halfT - aa, p0x, p0y)
+        buildOffsetPerimeter(ix1, iy1, ix2, iy2, rad, (-halfT + 0.12f).coerceAtMost(0f), p1x, p1y)
+        buildOffsetPerimeter(ix1, iy1, ix2, iy2, rad, (halfT - 0.12f).coerceAtLeast(0f), p2x, p2y)
+        buildOffsetPerimeter(ix1, iy1, ix2, iy2, rad, halfT + aa, p3x, p3y)
+
+        fun bevelCol(px: Float, py: Float): Int {
+            val nx = ((px - x) / w).coerceIn(0f, 1f)
+            val ny = ((py - y) / h).coerceIn(0f, 1f)
+            val ratio = (nx * 0.42f + ny * 0.58f).coerceIn(0f, 1f)
+            return M3Theme.blend(topLeftColor, bottomRightColor, ratio)
+        }
+
+        for (k in 0 until count) {
+            val next = (k + 1) % count
+            val c0 = bevelCol(p1x[k], p1y[k])
+            val c1 = bevelCol(p1x[next], p1y[next])
+            val r0 = (c0 ushr 16) and 0xFF; val g0 = (c0 ushr 8) and 0xFF; val b0 = c0 and 0xFF; val a0 = (c0 ushr 24) and 0xFF
+            val r1 = (c1 ushr 16) and 0xFF; val g1 = (c1 ushr 8) and 0xFF; val b1 = c1 and 0xFF; val a1 = (c1 ushr 24) and 0xFF
+
+            buf.addVertex(pose, p0x[k], p0y[k], 0f).setColor(r0, g0, b0, 0)
+            buf.addVertex(pose, p0x[next], p0y[next], 0f).setColor(r1, g1, b1, 0)
+            buf.addVertex(pose, p1x[next], p1y[next], 0f).setColor(r1, g1, b1, a1)
+            buf.addVertex(pose, p1x[k], p1y[k], 0f).setColor(r0, g0, b0, a0)
+
+            buf.addVertex(pose, p1x[k], p1y[k], 0f).setColor(r0, g0, b0, a0)
+            buf.addVertex(pose, p1x[next], p1y[next], 0f).setColor(r1, g1, b1, a1)
+            buf.addVertex(pose, p2x[next], p2y[next], 0f).setColor(r1, g1, b1, a1)
+            buf.addVertex(pose, p2x[k], p2y[k], 0f).setColor(r0, g0, b0, a0)
+
+            buf.addVertex(pose, p2x[k], p2y[k], 0f).setColor(r0, g0, b0, a0)
+            buf.addVertex(pose, p2x[next], p2y[next], 0f).setColor(r1, g1, b1, a1)
+            buf.addVertex(pose, p3x[next], p3y[next], 0f).setColor(r1, g1, b1, 0)
+            buf.addVertex(pose, p3x[k], p3y[k], 0f).setColor(r0, g0, b0, 0)
+        }
+    }
+
     fun strokeRoundedRect(
         g: GuiGraphics,
         x: Int,
@@ -279,6 +439,68 @@ object M3Draw {
         fillRoundedRectF(g, cx - r, cy - r, r * 2f, r * 2f, r, color)
     }
 
+    fun drawAmbientOrb(g: GuiGraphics, cx: Float, cy: Float, radius: Float, color: Int, maxAlpha: Int = 56) {
+        val rings = 5
+        for (i in rings downTo 1) {
+            val t = i.toFloat() / rings.toFloat()
+            val r = radius * t
+            val alpha = ((1f - t * 0.72f) * maxAlpha / rings * 1.9f).roundToInt().coerceIn(2, maxAlpha)
+            fillCircleF(g, cx, cy, r, M3Theme.withAlpha(color, alpha))
+        }
+    }
+
+    fun drawGlassBackdrop(
+        g: GuiGraphics,
+        screenW: Int,
+        screenH: Int,
+        winX: Int,
+        winY: Int,
+        winW: Int,
+        winH: Int,
+        theme: M3Palette
+    ) {
+        val scrim = if (theme.isDark) 0x7A040812 else 0x560B1526
+        g.fill(0, 0, screenW, screenH, scrim)
+        // Soft ambient color orbs that glow gently behind the frosted glass panels
+        drawAmbientOrb(g, winX + winW * 0.14f, winY + winH * 0.16f, min(winW, winH) * 0.36f, theme.glowA, if (theme.isDark) 52 else 46)
+        drawAmbientOrb(g, winX + winW * 0.86f, winY + winH * 0.24f, min(winW, winH) * 0.34f, theme.glowB, if (theme.isDark) 48 else 42)
+        drawAmbientOrb(g, winX + winW * 0.58f, winY + winH * 0.86f, min(winW, winH) * 0.38f, theme.glowC, if (theme.isDark) 44 else 38)
+    }
+
+    fun drawGlassPanel(
+        g: GuiGraphics,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        radius: Int,
+        theme: M3Palette,
+        elevated: Boolean = true,
+        topCol: Int = theme.cardTop,
+        botCol: Int = theme.cardBottom,
+        shadowLayers: Int = 3
+    ) {
+        if (elevated) {
+            drawElevationShadow(g, x, y, w, h, radius, shadowLayers)
+        }
+        fillGradientRoundedRect(g, x, y, w, h, radius, topCol, botCol)
+        if (h >= 24 && w >= 24) {
+            val sheenH = (h * 0.36f).coerceIn(10f, 34f)
+            fillGradientRoundedRectF(
+                g,
+                x + 1.5f,
+                y + 1.5f,
+                w - 3f,
+                sheenH,
+                (radius - 1.5f).coerceAtLeast(2f),
+                theme.sheen,
+                0x00FFFFFF
+            )
+        }
+        val bottomEdge = if (theme.isDark) M3Theme.withAlpha(theme.outline, 105) else M3Theme.withAlpha(theme.outlineVariant, 155)
+        strokeGlassBevelF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), radius.toFloat(), theme.rimHighlight, bottomEdge, 1.05f)
+    }
+
     fun drawLinearProgress(
         g: GuiGraphics,
         x: Int,
@@ -290,19 +512,23 @@ object M3Draw {
         indeterminate: Boolean = false
     ) {
         val r = h * 0.5f
-        fillRoundedRectF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), r, theme.surfaceHigh)
+        fillRoundedRectF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), r, M3Theme.withAlpha(theme.surfaceHigh, 175))
+        strokeRoundedRectF(g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), r, M3Theme.withAlpha(theme.rimHighlight, 95), 0.7f)
+        val barTop = M3Theme.blend(theme.primary, 0xFFFFFFFF.toInt(), 0.22f)
+        val barBot = theme.primary
         if (indeterminate) {
             val phase = ((System.currentTimeMillis() % 1400L) / 1400.0f)
             val segW = max(h * 2f, w * 0.34f)
             val start = x + (w - segW) * phase
-            fillRoundedRectF(g, start, y.toFloat(), segW, h.toFloat(), r, theme.primary)
+            fillGradientRoundedRectF(g, start, y.toFloat(), segW, h.toFloat(), r, barTop, barBot)
         } else {
             val p = progress.coerceIn(0f, 1f)
             val fillW = w * p
             if (fillW >= h) {
-                fillRoundedRectF(g, x.toFloat(), y.toFloat(), fillW, h.toFloat(), r, theme.primary)
+                fillGradientRoundedRectF(g, x.toFloat(), y.toFloat(), fillW, h.toFloat(), r, barTop, barBot)
+                fillCircleF(g, x + fillW - r, y + r, r * 0.55f, M3Theme.withAlpha(0xFFFFFFFF.toInt(), 170))
             } else if (fillW > 0.5f) {
-                fillRoundedRectF(g, x.toFloat(), y.toFloat(), h.toFloat(), h.toFloat(), r, theme.primary)
+                fillGradientRoundedRectF(g, x.toFloat(), y.toFloat(), h.toFloat(), h.toFloat(), r, barTop, barBot)
             }
         }
     }
@@ -318,12 +544,11 @@ object M3Draw {
         radius: Int = 14
     ) {
         if (elevated) {
-            drawElevationShadow(g, x, y, w, h, radius, 3)
-            fillRoundedRect(g, x, y, w, h, radius, theme.card)
-            strokeRoundedRect(g, x, y, w, h, radius, M3Theme.withAlpha(theme.outlineVariant, 150), 0.9f)
+            drawGlassPanel(g, x, y, w, h, radius, theme, elevated = true, topCol = theme.cardTop, botCol = theme.cardBottom, shadowLayers = 3)
         } else {
-            fillRoundedRect(g, x, y, w, h, radius, theme.surfaceContainer)
-            strokeRoundedRect(g, x, y, w, h, radius, M3Theme.withAlpha(theme.outlineVariant, 110), 0.8f)
+            val subTop = M3Theme.withAlpha(theme.surfaceContainer, 190)
+            val subBot = M3Theme.withAlpha(theme.surfaceLow, 155)
+            drawGlassPanel(g, x, y, w, h, radius, theme, elevated = false, topCol = subTop, botCol = subBot, shadowLayers = 1)
         }
     }
 
@@ -338,8 +563,17 @@ object M3Draw {
         theme: M3Palette,
         title: String
     ) {
-        fillRoundedRect(g, x, y, w, h, 12, theme.surfaceLow)
-        strokeRoundedRect(g, x, y, w, h, 12, M3Theme.withAlpha(theme.outlineVariant, 160), 0.9f)
+        fillGradientRoundedRect(
+            g, x, y, w, h, 12,
+            M3Theme.withAlpha(theme.surfaceContainer, 165),
+            M3Theme.withAlpha(theme.surfaceLow, 130)
+        )
+        strokeGlassBevelF(
+            g, x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat(), 12f,
+            M3Theme.withAlpha(theme.rimHighlight, 180),
+            M3Theme.withAlpha(theme.outline, 95),
+            0.9f
+        )
 
         g.drawString(font, title, x + 10, y + 8, theme.onSurfaceVariant, false)
 

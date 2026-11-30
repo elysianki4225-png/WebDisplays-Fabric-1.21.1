@@ -55,10 +55,12 @@ object SkyIslandHudOverlay {
             val cardH = 40
             val x = (screenW - cardW) / 2
 
-            M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 14, 3)
-            M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 14, theme.surface)
-            M3Draw.strokeRoundedRect(g, x, y, cardW, cardH, 14, theme.outlineVariant)
+            M3Draw.drawGlassPanel(
+                g, x, y, cardW, cardH, 14, theme,
+                elevated = true, topCol = theme.glassTop, botCol = theme.glassBottom, shadowLayers = 3
+            )
 
+            M3Draw.fillCircleF(g, x + 14f, y + 12f, 6.5f, M3Theme.withAlpha(theme.primary, 65))
             M3Draw.fillCircle(g, x + 14, y + 12, 4, theme.primary)
             g.drawString(font, M3Draw.fitText(font, line1, cardW - 30), x + 23, y + 7, theme.onSurface, false)
             g.drawString(font, M3Draw.fitText(font, line2, cardW - 22), x + 12, y + 18, theme.onSurfaceVariant, false)
@@ -66,11 +68,7 @@ object SkyIslandHudOverlay {
             val barX = x + 12
             val barY = y + 31
             val barW = cardW - 24
-            M3Draw.fillRoundedRect(g, barX, barY, barW, 4, 2, theme.surfaceHigh)
-            val fillW = (barW * ClientSkyIslandState.progress.coerceIn(0f, 1f)).roundToInt()
-            if (fillW > 0) {
-                M3Draw.fillRoundedRect(g, barX, barY, fillW.coerceAtLeast(4), 4, 2, theme.primary)
-            }
+            M3Draw.drawLinearProgress(g, barX, barY, barW, 4, ClientSkyIslandState.progress, theme)
             return
         }
 
@@ -90,11 +88,13 @@ object SkyIslandHudOverlay {
         val cardH = 34
         val x = (screenW - cardW) / 2
 
-        M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 14, 3)
-        M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 14, theme.surface)
-        M3Draw.strokeRoundedRect(g, x, y, cardW, cardH, 14, theme.outlineVariant)
+        M3Draw.drawGlassPanel(
+            g, x, y, cardW, cardH, 14, theme,
+            elevated = true, topCol = theme.glassTop, botCol = theme.glassBottom, shadowLayers = 3
+        )
 
         val swatch = if (cfg.biomeMode == SkyBiomeMode.SELECTED) resolveBiomeSwatchColor(level, cfg.targetBiome) else theme.primary
+        M3Draw.fillCircleF(g, x + 14f, y + 12f, 7.2f, M3Theme.withAlpha(swatch, 65))
         M3Draw.fillCircle(g, x + 14, y + 12, 5, swatch)
         g.drawString(font, M3Draw.fitText(font, line1, cardW - 32), x + 24, y + 8, theme.onSurface, false)
         g.drawString(font, M3Draw.fitText(font, line2, cardW - 22), x + 12, y + 20, theme.onSurfaceVariant, false)

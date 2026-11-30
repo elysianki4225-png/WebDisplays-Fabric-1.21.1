@@ -78,11 +78,13 @@ object BiomeHudOverlay {
             else -> 10
         }
 
-        M3Draw.drawElevationShadow(g, x, y, cardW, cardH, 14, 3)
-        M3Draw.fillRoundedRect(g, x, y, cardW, cardH, 14, theme.surface)
-        M3Draw.strokeRoundedRect(g, x, y, cardW, cardH, 14, theme.outlineVariant)
+        M3Draw.drawGlassPanel(
+            g, x, y, cardW, cardH, 14, theme,
+            elevated = true, topCol = theme.glassTop, botCol = theme.glassBottom, shadowLayers = 3
+        )
 
         val swatchColor = resolveBiomeSwatchColor(level, cfg.targetBiome)
+        M3Draw.fillCircleF(g, x + 14f, y + 12f, 7.2f, M3Theme.withAlpha(swatchColor, 65))
         M3Draw.fillCircle(g, x + 14, y + 12, 5, swatchColor)
         g.drawString(font, M3Draw.fitText(font, line1, cardW - 32), x + 24, y + 8, theme.onSurface, false)
         g.drawString(font, M3Draw.fitText(font, line2, cardW - 22), x + 12, y + 20, theme.onSurfaceVariant, false)
