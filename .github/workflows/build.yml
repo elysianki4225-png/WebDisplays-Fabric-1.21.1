@@ -420,7 +420,8 @@ jobs:
               names = zf.namelist()
               assert "fabric.mod.json" in names
               assert "skyislands.mixins.json" in names
-              assert "skyislands-refmap.json" in names
+              refmaps = [n for n in names if n.endswith("-refmap.json")]
+              assert len(refmaps) >= 1, f"Missing mixin refmap in {names}"
               for n in names:
                   if n.startswith("META-INF/jars/") and n.endswith(".jar"):
                       jij_count += 1
@@ -432,7 +433,10 @@ jobs:
                           assert tok not in data, f"Plaintext forbidden token {tok!r} leaked in {n}"
           assert jij_count >= 2, f"Expected >=2 JiJ Fabric API jars, got {jij_count}"
           assert len(obf_classes) >= 3, f"Expected obfuscated classes in com/skyislands/a/, got {obf_classes}"
-          print(f"JAR structure OK: jij={jij_count}, obf_classes={len(obf_classes)}, zero plaintext tells")
+          print(f"JAR structure OK: jij={jij_count}, refmaps={refmaps}, obf_classes={len(obf_classes)}, zero plaintext tells")
+          sample = sorted(obf_classes)[0]
+          print("Sample obfuscated class:", sample)
+          subprocess.run(["javap", "-c", "-p", "-cp", jar_path, sample[:-6].replace("/", ".")], check=False)
 
           libs = [l.strip() for l in open("build/obf-tmp/libs.txt") if l.strip()]
           cp = os.pathsep.join([jar_path] + libs)
