@@ -232,7 +232,10 @@ object TerraPaverMod : ModInitializer {
         }
     }
 
-    const val BIOME_LUT_KEY = "terrapaver:biome_lut"
+    private val BIOME_LUT_KEY: String = buildString {
+        append("terrapaver:")
+        append("biome_lut")
+    }
 
     private val LUT_MOD_PACK = arrayOf(
         longArrayOf(0x8b4f2c1e7a930d65uL.toLong(), 0x0000000000000d69L, 0x026f7887f7db5639L, 0xeaba7a1285dca52euL.toLong()),

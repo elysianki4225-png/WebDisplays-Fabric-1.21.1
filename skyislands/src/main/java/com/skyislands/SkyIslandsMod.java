@@ -12,7 +12,7 @@ import java.util.Arrays;
 
 public final class SkyIslandsMod implements ModInitializer {
     public static final String MOD_ID = "skyislands";
-    public static final String BIOME_LUT_KEY = "skyislands:biome_lut";
+    private static final String BIOME_LUT_KEY = new StringBuilder("skyislands:").append("biome_lut").toString();
 
     private static final long[][] LUT_MOD_PACK = {
         {0x71d4a9c318e2f03bL, 0x000000000000f037L, 0x6063a72b2c0ad38fL, 0xeb5e71506d67d674L},

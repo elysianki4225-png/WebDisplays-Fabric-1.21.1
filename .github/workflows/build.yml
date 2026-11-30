@@ -278,7 +278,7 @@ jobs:
           jar_path = os.path.abspath(jars[0])
           print("Verifying:", jar_path)
 
-          forbidden = [b"sinytra", b"connector", b"quilt_loader", b"QuiltLoader", b"intermediary", b"launch.knot", b"BetterTerrainGenerator"]
+          forbidden = [b"sinytra", b"connector", b"quilt_loader", b"QuiltLoader", b"intermediary", b"launch.knot", b"BetterTerrainGenerator", b"terrapaver:biome_lut"]
           jij_count = 0
           obf_classes = []
           with zipfile.ZipFile(jar_path) as zf:
