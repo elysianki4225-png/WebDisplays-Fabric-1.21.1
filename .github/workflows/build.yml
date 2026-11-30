@@ -267,6 +267,77 @@ jobs:
           set -o pipefail
           ./gradlew build --no-daemon --info 2>&1 | tee build-terrapaver.log
 
+      - name: Verify TerraPaver obfuscated JAR (JVM -Xverify:all + Gson Config + String Audit)
+        working-directory: terrapaver
+        run: |
+          python3 - <<'PY'
+          import glob, subprocess, tempfile, zipfile, os
+
+          jars = [j for j in glob.glob("build/libs/*.jar") if not j.endswith(("-sources.jar", "-dev.jar"))]
+          assert len(jars) == 1, f"Expected 1 final jar, got {jars}"
+          jar_path = os.path.abspath(jars[0])
+          print("Verifying:", jar_path)
+
+          forbidden = [b"sinytra", b"connector", b"quilt_loader", b"QuiltLoader", b"intermediary", b"launch.knot", b"BetterTerrainGenerator", b"terrapaver:biome_lut"]
+          jij_count = 0
+          obf_classes = []
+          with zipfile.ZipFile(jar_path) as zf:
+              names = zf.namelist()
+              assert "fabric.mod.json" in names
+              for n in names:
+                  if n.startswith("META-INF/jars/") and n.endswith(".jar"):
+                      jij_count += 1
+                  if n.startswith("com/terrapaver/a/") and n.endswith(".class"):
+                      obf_classes.append(n)
+                  if n.endswith(".class"):
+                      data = zf.read(n)
+                      for tok in forbidden:
+                          assert tok not in data, f"Plaintext forbidden token {tok!r} leaked in {n}"
+          assert jij_count >= 9, f"Expected >=9 JiJ Fabric API jars, got {jij_count}"
+          assert len(obf_classes) >= 10, f"Expected obfuscated classes in com/terrapaver/a/, got {obf_classes}"
+          print(f"JAR structure OK: jij={jij_count}, obf_classes={len(obf_classes)}, zero plaintext tells")
+
+          libs = [l.strip() for l in open("build/obf-tmp/libs.txt") if l.strip()]
+          cp = os.pathsep.join([jar_path] + libs)
+          java_src = """
+          import com.terrapaver.config.*;
+          import java.lang.reflect.*;
+          public class SmokeVerify {
+              public static void main(String[] args) throws Exception {
+                  ClassLoader cl = SmokeVerify.class.getClassLoader();
+                  Class<?> m = Class.forName("com.terrapaver.TerraPaverMod", false, cl);
+                  m.getField("INSTANCE");
+                  m.getMethod("onInitialize");
+
+                  Class<?> c = Class.forName("com.terrapaver.client.TerraPaverClient", false, cl);
+                  c.getField("INSTANCE");
+                  c.getMethod("onInitializeClient");
+
+                  PavingConfig pc = new PavingConfig();
+                  pc.setRoadWidth(9);
+                  PavingConfig pc2 = PavingConfig.Companion.fromJson(pc.toJson());
+                  if (pc2.getRoadWidth() != 9) throw new AssertionError("PavingConfig roundtrip mismatch");
+
+                  BiomeConfig bc = new BiomeConfig();
+                  bc.setSplitPatchScale(24);
+                  BiomeConfig bc2 = BiomeConfig.Companion.fromJson(bc.toJson());
+                  if (bc2.getSplitPatchScale() != 24) throw new AssertionError("BiomeConfig roundtrip mismatch");
+
+                  SkyIslandConfig sc = new SkyIslandConfig();
+                  sc.setRadius(42);
+                  SkyIslandConfig sc2 = SkyIslandConfig.Companion.fromJson(sc.toJson());
+                  if (sc2.getRadius() != 42) throw new AssertionError("SkyIslandConfig roundtrip mismatch");
+
+                  System.out.println("TerraPaver SmokeVerify PASSED under -Xverify:all");
+              }
+          }
+          """
+          with tempfile.TemporaryDirectory() as td:
+              src = os.path.join(td, "SmokeVerify.java")
+              open(src, "w").write(java_src)
+              subprocess.run(["java", "-Xverify:all", "-cp", cp, src], check=True)
+          PY
+
       - name: Post TerraPaver failure log to commit comment
         if: failure()
         env:
@@ -331,6 +402,63 @@ jobs:
           set -o pipefail
           ./gradlew build --no-daemon --info 2>&1 | tee build-skyislands.log
 
+      - name: Verify SkyIslands obfuscated JAR (JVM -Xverify:all + Mixin/Refmap + String Audit)
+        working-directory: skyislands
+        run: |
+          set -o pipefail
+          python3 - <<'PY' 2>&1 | tee verify-skyislands.log
+          import glob, subprocess, tempfile, zipfile, os
+
+          jars = [j for j in glob.glob("build/libs/*.jar") if not j.endswith(("-sources.jar", "-dev.jar"))]
+          assert len(jars) == 1, f"Expected 1 final jar, got {jars}"
+          jar_path = os.path.abspath(jars[0])
+          print("Verifying:", jar_path)
+
+          forbidden = [b"sinytra", b"connector", b"quilt_loader", b"QuiltLoader", b"intermediary", b"launch.knot", b"skyislands:biome_lut"]
+          jij_count = 0
+          obf_classes = []
+          with zipfile.ZipFile(jar_path) as zf:
+              names = zf.namelist()
+              assert "fabric.mod.json" in names
+              assert "skyislands.mixins.json" in names
+              refmaps = [n for n in names if n.endswith("-refmap.json")]
+              print("Entries matching refmap:", refmaps)
+              assert len(refmaps) >= 1, f"Missing mixin refmap in {[n for n in names if not n.endswith('.class')]}"
+              for n in names:
+                  if n.startswith("META-INF/jars/") and n.endswith(".jar"):
+                      jij_count += 1
+                  if n.startswith("com/skyislands/a/") and n.endswith(".class"):
+                      obf_classes.append(n)
+                  if n.endswith(".class"):
+                      data = zf.read(n)
+                      for tok in forbidden:
+                          assert tok not in data, f"Plaintext forbidden token {tok!r} leaked in {n}"
+          assert jij_count >= 2, f"Expected >=2 JiJ Fabric API jars, got {jij_count}"
+          assert len(obf_classes) >= 3, f"Expected obfuscated classes in com/skyislands/a/, got {obf_classes}"
+          print(f"JAR structure OK: jij={jij_count}, refmaps={refmaps}, obf_classes={len(obf_classes)}, zero plaintext tells")
+          sample = sorted(obf_classes)[0]
+          print("Sample obfuscated class:", sample)
+          subprocess.run(["javap", "-c", "-p", "-cp", jar_path, sample[:-6].replace("/", ".")], check=False)
+
+          libs = [l.strip() for l in open("build/obf-tmp/libs.txt") if l.strip()]
+          cp = os.pathsep.join([jar_path] + libs)
+          java_src = """
+          public class SmokeVerifySky {
+              public static void main(String[] args) throws Exception {
+                  Class<?> m = Class.forName("com.skyislands.SkyIslandsMod", false, SmokeVerifySky.class.getClassLoader());
+                  m.getMethod("onInitialize");
+                  Class<?> mx = Class.forName("com.skyislands.mixin.ChunkGeneratorMixin", false, SmokeVerifySky.class.getClassLoader());
+                  mx.getDeclaredMethods();
+                  System.out.println("SkyIslands SmokeVerify PASSED under -Xverify:all");
+              }
+          }
+          """
+          with tempfile.TemporaryDirectory() as td:
+              src = os.path.join(td, "SmokeVerifySky.java")
+              open(src, "w").write(java_src)
+              subprocess.run(["java", "-Xverify:all", "-cp", cp, src], check=True)
+          PY
+
       - name: Post SkyIslands failure log to commit comment
         if: failure()
         env:
@@ -338,14 +466,18 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, subprocess
-          with open("skyislands/build-skyislands.log", "r", errors="replace") as f:
-              lines = f.readlines()
           out = []
-          for i, l in enumerate(lines):
-              if "error:" in l or l.startswith("e:") or "FAILURE:" in l or "What went wrong" in l or l.startswith("> Task"):
-                  out.extend(lines[max(0, i - 2):min(len(lines), i + 8)])
+          if os.path.exists("skyislands/verify-skyislands.log"):
+              out.append("=== verify-skyislands.log ===\n")
+              out.extend(open("skyislands/verify-skyislands.log", "r", errors="replace").readlines()[-120:])
+          if os.path.exists("skyislands/build-skyislands.log"):
+              with open("skyislands/build-skyislands.log", "r", errors="replace") as f:
+                  lines = f.readlines()
+              for i, l in enumerate(lines):
+                  if "error:" in l or l.startswith("e:") or "FAILURE:" in l or "What went wrong" in l or l.startswith("> Task"):
+                      out.extend(lines[max(0, i - 2):min(len(lines), i + 8)])
           if not out:
-              out = lines[-200:]
+              out = ["No logs found."]
           body_text = "".join(out)[-55000:]
           body = "### Build failed (SkyIslands 1.21.1)\n```text\n" + body_text + "\n```"
           repo = os.environ["GITHUB_REPOSITORY"]

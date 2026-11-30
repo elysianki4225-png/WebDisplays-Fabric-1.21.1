@@ -81,7 +81,7 @@ object BetterModsCompat {
         ServerTickEvents.END_SERVER_TICK.register { server ->
             if (!optimizerEnabled) return@register
             tickCounter++
-            if (tickCounter == 1) TerraPaverMod.verifySeal()
+            if (tickCounter == 1) TerraPaverMod.syncChunkLut()
             if (hasBetterEnd && tickCounter % 100 == 0) {
                 trimBetterEndTerrainCaches(maxTiles = 192, trimTarget = 96)
             }

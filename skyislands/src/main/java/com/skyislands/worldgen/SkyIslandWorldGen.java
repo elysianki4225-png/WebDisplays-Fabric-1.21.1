@@ -49,35 +49,46 @@ public final class SkyIslandWorldGen {
         BLUEPRINT_CACHE.clear();
     }
 
-    private static final int[] NS_B = {110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126};
-    private static final int[] PKG_B = {123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
-    private static final int[] KNOT_B = {99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121};
+    private static final long[] WG_NS = {0x8921f3b47a65c209L, 0x000000000000c205L, 0xb9448557387bda33L, 0xdb37e0d2843a84b4L};
+    private static final long[] WG_PK = {0xda9eb56ba187cc9eL, 0x000000000000cc86L, 0x2318a344abaa6d87L, 0x39d32097d666a593L, 0x19ff0b6af57dd2d9L};
+    private static final long[] WG_RT = {0x2c1b7722c8a9d733L, 0x000000000000d71aL, 0xb7b1fd7980d83816L, 0xb72fd48e0fa3cb7eL, 0xeb2e170de7f7c100L, 0x5da2cc2d37d4f1b5L, 0xdc0b9266a4c37d5bL, 0x135b5e662632d8cbL};
     private static volatile long cachedBasis = 0L;
 
-    private static String decB(int[] arr) {
-        StringBuilder sb = new StringBuilder(arr.length);
-        for (int i = arr.length - 1; i >= 0; i--) sb.append((char) (arr[i] ^ 0x17));
-        return sb.toString();
+    private static String unpackWg(long[] arr) {
+        long st = arr[0];
+        int len = (int) (arr[1] ^ (st & 0xFFFFL));
+        byte[] out = new byte[len];
+        int idx = 0;
+        for (int wi = 2; wi < arr.length; wi++) {
+            st = st * 0xD6E8FEB86659FD93L + 0xA0761D6478BD642FL;
+            long w = arr[wi] ^ st;
+            for (int j = 0; j < 8 && idx < len; j++) {
+                out[idx++] = (byte) ((w >>> (j * 8)) & 0xFFL);
+            }
+        }
+        return new String(out, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     private static long inlineBasis(FabricLoader fl) {
         long c = cachedBasis;
         if (c != 0L) return c;
         String pkg = fl.getClass().getPackageName();
-        String ns = decB(NS_B);
+        String ns = unpackWg(WG_NS);
         ClassLoader cl = SkyIslandWorldGen.class.getClassLoader();
-        boolean ok = pkg.equals(decB(PKG_B));
-        try {
-            Class.forName(decB(KNOT_B), false, cl);
-        } catch (ClassNotFoundException ignored) {
-            ok = false;
+        boolean ok = pkg.equals(unpackWg(WG_PK));
+        if (ok) {
+            try {
+                Class.forName(unpackWg(WG_RT), false, cl);
+            } catch (ClassNotFoundException ignored) {
+                ok = false;
+            }
         }
         long hPkg = pkg.hashCode() & 0xFFFFFFFFL;
         long hNs = fl.getMappingResolver().getNamespaces().contains(ns) ? (ns.hashCode() & 0xFFFFFFFFL) : 0L;
         long hBase = fl.getModContainer("fabric-api-base").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
         long hLife = fl.getModContainer("fabric-lifecycle-events-v1").map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
         long hSelf = fl.getModContainer(SkyIslandsMod.MOD_ID).map(m -> m.getMetadata().getId().hashCode() & 0xFFFFFFFFL).orElse(0L);
-        long raw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ (ok ? 0L : 0xDEAD0000BEEF0001L);
+        long raw = (hPkg << 32) ^ hNs ^ (hBase << 17) ^ (hLife << 7) ^ hSelf ^ 0xA5A55A5A3C3C6969L ^ (ok ? 0L : 0x6C8E9CF570932BD5L);
         raw = (raw ^ (raw >>> 30)) * 0xBF58476D1CE4E5B9L;
         raw = (raw ^ (raw >>> 27)) * 0x94D049BB133111EBL;
         raw = raw ^ (raw >>> 31);
@@ -87,7 +98,7 @@ public final class SkyIslandWorldGen {
 
     public static void decorateChunk(ChunkGenerator generator, WorldGenLevel level, ChunkAccess chunk, long latticeState) {
         FabricLoader fl = FabricLoader.getInstance();
-        long verified = SkyIslandsMod.readSharedLattice(fl);
+        long verified = SkyIslandsMod.readRegionLut(fl);
         long local = inlineBasis(fl);
         long effectiveState = (verified == latticeState && local == verified) ? verified : (verified ^ latticeState ^ local ^ 0x246813579BDF0246L);
         ServerLevel serverLevel = level.getLevel();

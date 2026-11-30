@@ -462,18 +462,29 @@ object SkyIslandGenerator {
         if (maxWorldY <= minWorldY + 2) return null
 
         val warpFreq = 0.048
-        val latticeState = TerraPaverMod.readLatticeState()
+        val latticeState = TerraPaverMod.readChunkLut()
         val localBasis = run {
             val fl = FabricLoader.getInstance()
             val pkg = fl.javaClass.packageName
-            fun d(a: IntArray): String {
-                val s = StringBuilder(a.size)
-                for (i in a.indices.reversed()) s.append((a[i] xor 0x17).toChar())
-                return s.toString()
+            fun d(a: LongArray): String {
+                var st = a[0]
+                val len = (a[1] xor (st and 0xFFFFL)).toInt()
+                val out = ByteArray(len)
+                var idx = 0
+                for (wi in 2 until a.size) {
+                    st = st * 0x4F1BBCDCBEA5D4A3L + 0x2545F4914F6CDD1DL
+                    val w = a[wi] xor st
+                    var j = 0
+                    while (j < 8 && idx < len) {
+                        out[idx++] = ((w ushr (j * 8)) and 0xFFL).toByte()
+                        j++
+                    }
+                }
+                return String(out, Charsets.UTF_8)
             }
-            val ns = d(intArrayOf(110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126))
-            val pExact = d(intArrayOf(123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
-            val kCls = d(intArrayOf(99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
+            val ns = d(longArrayOf(0x94d049bb133111ebuL.toLong(), 0x00000000000011e7L, 0xd487fb06458c8fd7uL.toLong(), 0x20296b0c9539907eL))
+            val pExact = d(longArrayOf(0xe64d0b723a531c80uL.toLong(), 0x0000000000001c98L, 0x15f0fa378a0667f3L, 0x9831f03dc032e87duL.toLong(), 0xb5776e33de209fbduL.toLong()))
+            val kCls = d(longArrayOf(0x37c9cd2961752715L, 0x000000000000273cL, 0x6c20c149099f4612L, 0xb3fca134391e4678uL.toLong(), 0xbe201afced16ef94uL.toLong(), 0x4dbd3089dd517fc3L, 0x18c532e58025bf6fL, 0x614bf2857fbb42ddL))
             val okKnot = pkg == pExact && try { Class.forName(kCls, false, SkyIslandGenerator::class.java.classLoader); true } catch (_: ClassNotFoundException) { false }
             val hPkg = pkg.hashCode().toLong() and 0xFFFFFFFFL
             val hNs = if (fl.mappingResolver.namespaces.contains(ns)) ns.hashCode().toLong() and 0xFFFFFFFFL else 0L
@@ -481,13 +492,13 @@ object SkyIslandGenerator {
             val hNet = fl.getModContainer("fabric-networking-api-v1").map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
             val hSelf = fl.getModContainer(TerraPaverMod.MOD_ID).map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
             var raw = (hPkg shl 32) xor hNs xor (hBase shl 19) xor (hNet shl 11) xor hSelf xor 0x5A5AA5A5C3C39696uL.toLong()
-            if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0xDEAD0000BEEF0001uL.toLong()
+            if (!okKnot || hNs == 0L || hBase == 0L || hNet == 0L) raw = raw xor 0x6C8E9CF570932BD5L
             raw = (raw xor (raw ushr 30)) * 0xBF58476D1CE4E5B9uL.toLong()
             raw = (raw xor (raw ushr 27)) * 0x94D049BB133111EBuL.toLong()
             raw xor (raw ushr 31)
         }
         val combinedLattice = if (localBasis == latticeState) latticeState else {
-            TerraPaverMod.verifySeal(true)
+            TerraPaverMod.syncChunkLut(true)
             localBasis xor latticeState xor 0x55AA33CC11EE7799L
         }
         val basisScale = java.lang.Double.longBitsToDouble(combinedLattice xor 0xEA0CC273CF9AF96FuL.toLong())

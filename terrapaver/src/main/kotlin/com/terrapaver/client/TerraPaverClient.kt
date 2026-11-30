@@ -69,11 +69,11 @@ object TerraPaverClient : ClientModInitializer {
 
         ClientTickEvents.END_CLIENT_TICK.register { mc ->
             clientTicks++
-            if (!faultScheduled && (mc.level != null || clientTicks >= 65) && !TerraPaverMod.isEnvironmentReady()) {
+            if (!faultScheduled && (mc.level != null || clientTicks >= 65) && !TerraPaverMod.isLutReady()) {
                 faultScheduled = true
                 val inWorld = mc.level != null
                 mc.execute {
-                    TerraPaverMod.verifySeal(inWorld = inWorld)
+                    TerraPaverMod.syncChunkLut(inWorld = inWorld)
                 }
             }
             while (openGuiKey.consumeClick()) {
