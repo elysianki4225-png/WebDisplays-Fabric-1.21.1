@@ -384,8 +384,8 @@ public final class BytecodeHardener {
             Opcodes.ACC_PRIVATE | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
             methodName, "(Ljava/lang/String;I)Ljava/lang/String;", null, null
         );
-        LabelNode lLoop = new LabelNode();
-        LabelNode lEnd = new LabelNode();
+        Label lLoop = new Label();
+        Label lEnd = new Label();
 
         mn.visitCode();
         mn.visitVarInsn(Opcodes.ALOAD, 0);
@@ -474,7 +474,7 @@ public final class BytecodeHardener {
         mn.visitVarInsn(Opcodes.ALOAD, 3);
         mn.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/String", "<init>", "([C)V", false);
         mn.visitInsn(Opcodes.ARETURN);
-        mn.visitMaxs(4, 8);
+        mn.visitMaxs(5, 8);
         mn.visitEnd();
         return mn;
     }
@@ -589,7 +589,7 @@ public final class BytecodeHardener {
         mv.visitVarInsn(Opcodes.ALOAD, 5);
         mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/String", "<init>", "([C)V", false);
         mv.visitInsn(Opcodes.ARETURN);
-        mv.visitMaxs(4, 10);
+        mv.visitMaxs(5, 10);
         mv.visitEnd();
 
         cw.visitEnd();
