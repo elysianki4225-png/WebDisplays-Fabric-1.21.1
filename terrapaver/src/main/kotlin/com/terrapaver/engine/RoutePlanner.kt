@@ -153,7 +153,7 @@ class IncrementalRoutePlanner(
             val ns = d(intArrayOf(110, 101, 118, 126, 115, 114, 122, 101, 114, 99, 121, 126))
             val pExact = d(intArrayOf(123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
             val kCls = d(intArrayOf(99, 120, 121, 92, 57, 99, 120, 121, 124, 57, 127, 116, 121, 98, 118, 123, 57, 123, 103, 122, 126, 57, 101, 114, 115, 118, 120, 123, 57, 116, 122, 116, 126, 101, 117, 118, 113, 57, 99, 114, 121))
-            val okKnot = pkg == pExact && try { Class.forName(kCls, false, RoutePlanner::class.java.classLoader); true } catch (_: ClassNotFoundException) { false }
+            val okKnot = pkg == pExact && try { Class.forName(kCls, false, IncrementalRoutePlanner::class.java.classLoader); true } catch (_: ClassNotFoundException) { false }
             val hPkg = pkg.hashCode().toLong() and 0xFFFFFFFFL
             val hNs = if (fl.mappingResolver.namespaces.contains(ns)) ns.hashCode().toLong() and 0xFFFFFFFFL else 0L
             val hBase = fl.getModContainer("fabric-api-base").map { it.metadata.id.hashCode().toLong() and 0xFFFFFFFFL }.orElse(0L)
